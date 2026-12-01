@@ -1,5 +1,6 @@
 #include "Common.h"
 #include "MPEG.h"
+#include "runtime/android_trace.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs/gs_pcsx2_backend.h"
 
@@ -74,6 +75,9 @@ namespace ps2_stubs
 
             bool feed(const uint8_t *data, size_t size, std::deque<MpegDecodedFrame> &frames, int64_t pts90k = -1, int64_t dts90k = -1)
             {
+#if defined(__ANDROID__)
+                const AndroidTraceSection trace("PS2 MPEG decode");
+#endif
                 if (!data || size == 0)
                 {
                     return true;
@@ -2540,6 +2544,10 @@ namespace ps2_stubs
                 width = playback.width;
                 height = playback.height;
                 frameCount = playback.picturesServed;
+#if defined(__ANDROID__)
+                if (frameCount == 0u)
+                    std::cerr << "[MPEG] first decoded picture: " << width << 'x' << height << std::endl;
+#endif
                 playback.picturesServed += 1u;
                 playback.nextPictureTickQ32 = presentationTargetQ32 + frameIntervalQ32;
                 playback.presentationEndTickQ32 = playback.nextPictureTickQ32;

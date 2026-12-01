@@ -257,12 +257,23 @@ if(PS2X_IS_ANDROID)
 else()
     set(PS2X_ENABLE_FFMPEG_DEFAULT ON)
 endif()
-
 option(PS2X_ENABLE_FFMPEG "Enable FFmpeg-backed MPEG video decoding" ${PS2X_ENABLE_FFMPEG_DEFAULT})
 
 if(NOT PS2X_ENABLE_FFMPEG)
     message(STATUS "FFmpeg disabled; MPEG video decode falls back to stub frames")
     add_library(ffmpeg INTERFACE)
+elseif(PS2X_IS_ANDROID)
+    set(ffmpeg_root "${CMAKE_CURRENT_SOURCE_DIR}/../android/build/ffmpeg/${ANDROID_ABI}")
+    add_library(ffmpeg INTERFACE)
+    target_include_directories(ffmpeg SYSTEM INTERFACE "${ffmpeg_root}/include")
+    foreach(component IN ITEMS avcodec swscale avutil)
+        set(archive "${ffmpeg_root}/lib/lib${component}.a")
+        if(NOT EXISTS "${archive}")
+            message(FATAL_ERROR "Missing ${archive}. Run android/prepare_ffmpeg.sh with the Android NDK first.")
+        endif()
+        target_link_libraries(ffmpeg INTERFACE "${archive}")
+    endforeach()
+    target_link_libraries(ffmpeg INTERFACE m)
 elseif(WIN32)
     include(ExternalProject)
 
@@ -442,9 +453,8 @@ if(PS2X_STRICT_RETURN_DIAGNOSTICS)
     )
 endif()
 
-target_compile_definitions(ps2_runtime PRIVATE
-    PS2X_HAS_FFMPEG=$<BOOL:${PS2X_ENABLE_FFMPEG}>
-)
+set_property(SOURCE src/lib/Kernel/Stubs/MPEG.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS PS2X_HAS_FFMPEG=$<BOOL:${PS2X_ENABLE_FFMPEG}>)
 
 file(GLOB_RECURSE KERNEL_SRC_FILES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel/*.cpp"
@@ -545,7 +555,11 @@ target_include_directories(ps2_runtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/lib/Kernel
 )
 
-target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
+if(PS2X_IS_ANDROID)
+    target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ps2_iop PRIVATE ffmpeg)
+else()
+    target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
+endif()
 if(WIN32)
     target_link_libraries(ps2_runtime PUBLIC dbghelp) # ps2_write_watch.cpp names the writing code
 endif()

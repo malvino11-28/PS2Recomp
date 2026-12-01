@@ -1863,6 +1863,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
     const GSPmodeState pmode = decodePmode(request.pmode);
     const GSSmode2State smode2 = decodeSMode2(request.smode2);
     const bool fieldMode = smode2.interlaced && !smode2.frameMode;
+#if defined(__ANDROID__)
+    const bool halfHeightRead = smode2.interlaced && smode2.frameMode;
+#else
+    constexpr bool halfHeightRead = false;
+#endif
     const bool oddField = (request.vsyncTick & 1ull) != 0ull;
     const GSFrameReg displayFrame1 = decodeDisplayFrame(request.dispfb1);
     const GSFrameReg displayFrame2 = decodeDisplayFrame(request.dispfb2);
@@ -1889,17 +1894,36 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
         selected = displayFrame;
         pixels.clear();
         usedPreferred = false;
-        if (allowPreferred && request.hasPreferredSource && request.preferredDestFbp == displayFrame.fbp &&
+        // INT + FFMD scans one compact field from VRAM. Reading the output height
+        // here would spill into the next buffer when the game stores adjacent fields.
+        const uint32_t readHeight = halfHeightRead ? (height + 1u) / 2u : height;
+        if (allowPreferred && !halfHeightRead && request.hasPreferredSource && request.preferredDestFbp == displayFrame.fbp &&
             (request.preferredSource.fbw != 0u || request.preferredSource.fbp != displayFrame.fbp) &&
-            CopyFrameToHostRgba(request.preferredSource, width, height, pixels, preserveAlpha, true, false, 0u, 0u))
+            CopyFrameToHostRgba(request.preferredSource, width, readHeight, pixels, preserveAlpha, true, false, 0u, 0u))
         {
             selected = request.preferredSource;
             usedPreferred = true;
         }
-        if (pixels.empty() && !CopyFrameToHostRgba(displayFrame, width, height, pixels, preserveAlpha, true, true, origin.x, origin.y))
+        if (pixels.empty() && !CopyFrameToHostRgba(displayFrame, width, readHeight, pixels, preserveAlpha, true, true, origin.x, origin.y))
             return false;
 
-        if (!usedPreferred && displayFrame.fbp == 0u && countNonBlackPixels(pixels, width, height) == 0u)
+        if (halfHeightRead)
+        {
+            // Expand bottom to top so the compact source rows are read before being overwritten.
+            constexpr size_t stride = kHostFrameWidth * 4u;
+            for (uint32_t row = height - 1u; row > 0u; --row)
+            {
+                std::memcpy(pixels.data() + row * stride,
+                            pixels.data() + (row / 2u) * stride, width * 4u);
+            }
+#if defined(__ANDROID__)
+            static std::atomic_flag logged = ATOMIC_FLAG_INIT;
+            if (!logged.test_and_set(std::memory_order_relaxed))
+                std::fprintf(stderr, "[GS] interlaced frame mode: VRAM %ux%u -> scanout %ux%u (FBP=%u)\n",
+                             width, readHeight, width, height, displayFrame.fbp);
+#endif
+        }
+        else if (!usedPreferred && displayFrame.fbp == 0u && countNonBlackPixels(pixels, width, height) == 0u)
         {
             for (const GSFrameReg &candidate : request.contextFrames)
             {

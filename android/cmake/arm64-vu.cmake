@@ -3,6 +3,9 @@ if(NOT ANDROID)
     return()
 endif()
 
+# Enable MPEG decoding for the Gradle runner, including existing native build caches.
+set(PS2X_ENABLE_FFMPEG ON)
+
 # The project hook runs before ps2EntryRunner exists.
 cmake_language(DEFER CALL target_sources ps2EntryRunner PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../android/cmake/android_output_aspect.cpp")

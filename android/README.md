@@ -5,7 +5,8 @@
 - Windows, Python 3.10 or newer, and a local Drakengard USA ISO (SLUS-20732, version 1.00)
 - Android Studio or Gradle 8.9 with JDK 17 or 21
 - Android SDK 34, NDK 28.2.13676358 and SDK CMake 3.22.1
-- Git and network access for the initial host toolchain and CMake dependency downloads
+- Git Bash with GNU Make available on PATH (or set `MAKE` to its executable)
+- Git and network access for the initial host toolchain, FFmpeg and CMake dependency downloads
 
 ## Building
 
@@ -14,8 +15,16 @@ from `external/PS2Recomp/android`:
 
 ```powershell
 python prepare_game.py --iso "D:/path/to/Drakengard.iso"
-gradle :app:assembleRelease
 ```
+
+In Git Bash, build the local FFmpeg MPEG-2 decoder with the same NDK as Gradle:
+
+```bash
+bash prepare_ffmpeg.sh /path/to/Android/Sdk/ndk/28.2.13676358
+```
+
+Then run `gradle :app:assembleRelease` from this directory. FFmpeg's static
+libraries stay under `build/ffmpeg/` and are linked into the runner.
 
 Preparation verifies the disc, extracts its files, builds the host analyzer and
 recompiler, and generates the EE and VU sources. The Android build uses these
@@ -43,4 +52,31 @@ adb shell mkdir -p $gameFiles
 adb push build/game/iso_extracted/. "$gameFiles/"
 ```
 
-View raylib and runtime logs with `adb logcat -s raylib ps2x`.
+Start log collection before opening the app. Leave it running through the
+logos and into gameplay, then press Ctrl+C:
+
+```powershell
+adb logcat -b main -b crash -v threadtime -T 1 -s 'ps2x:I' 'raylib:I' 'AndroidRuntime:E' 'libc:F' '*:S' | Tee-Object -FilePath .\app\build\teste-a54-log.txt
+```
+
+The log includes the first decoded MPEG picture per playback. A fresh memory
+card can report `result=-4` for the missing `/BASLUS-20732` save directory.
+The `[audio]` reports count frames produced by the guest, requested by the
+callback and replaced with silence during each interval. `producer_hz` and
+`device_hz` report frames per second over that interval. `queued` is the
+current ring fill and the underrun and drop counts are cumulative.
+
+For a 24-second comparison, run the following in a separate PowerShell window
+while the game is in the same gameplay segment on each build. Keep the logcat
+capture running alongside it.
+
+```powershell
+curl.exe -fsSL https://raw.githubusercontent.com/google/perfetto/main/tools/record_android_trace -o .\build\record_android_trace.py
+python .\build\record_android_trace.py -n -c .\perfetto-gameplay.cfg -o .\build\a54-gameplay-after.perfetto-trace
+```
+
+The trace combines thread scheduling, native CPU samples and ATrace slices for
+GS GIF processing, GS readback, texture upload, presentation/pacing, MPEG
+decoding and the audio callback. Each `PS2 guest VSync` slice is one guest
+VSync on the `GameThread`. Count these slices per second and compare with the
+on-screen counter and the `[audio]` intervals recorded during the same trace.

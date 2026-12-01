@@ -1,4 +1,5 @@
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/android_trace.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gif_rewriter.h"
 #include "ps2_log.h"
@@ -541,6 +542,9 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
 
 void GS::latchHostPresentationFrame()
 {
+#if defined(__ANDROID__)
+    const AndroidTraceSection trace("PS2 GS readback");
+#endif
     GSPresentationRequest request{};
     {
         std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
@@ -865,6 +869,9 @@ std::atomic<uint64_t> g_path3MaskCount{0};
 
 void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes, uint32_t path)
 {
+#if defined(__ANDROID__)
+    const AndroidTraceSection trace("PS2 GS GIF packet");
+#endif
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     if (!data || sizeBytes < 16 || !m_backend)
         return;

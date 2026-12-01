@@ -6,6 +6,8 @@
         android:icon="@mipmap/ic_launcher"
         android:isGame="true">
 
+        <profileable android:shell="true" />
+
         <activity
             android:name=".LauncherActivity"
             android:screenOrientation="landscape"

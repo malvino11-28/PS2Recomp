@@ -5,6 +5,7 @@
 #include "game_overrides.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/android_trace.h"
 
 #if defined(PS2X_HAS_HOST_DISPLAY)
 
@@ -1035,6 +1036,9 @@ static void SaveScreenshot(const uint8_t *rgba, uint32_t width, uint32_t height)
 
 static void UploadFrame(HostFrameTarget &tex, PS2Runtime *rt, uint32_t &outWidth, uint32_t &outHeight)
 {
+#if defined(__ANDROID__)
+    const AndroidTraceSection trace("PS2 frame latch and upload");
+#endif
     if (hostinput::IsKeyPressed(KEY_F12))
         g_ps2xScreenshotRequested.store(true, std::memory_order_release);
     if (hostinput::IsKeyPressed(KEY_F5))
@@ -1561,7 +1565,12 @@ bool PS2Runtime::initialize(const char *title)
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #else
         SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+#if defined(__ANDROID__)
+        // Use the native surface size and fit the guest frame separately.
+        InitWindow(0, 0, title);
+#else
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+#endif
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #endif
@@ -3577,13 +3586,25 @@ void PS2Runtime::run()
 
         BeginDrawing();
         ClearBackground(BLACK);
+#if defined(__ANDROID__)
+        const float srcWidth = static_cast<float>(std::clamp(presentWidth, 1u, static_cast<uint32_t>(frameTex.width)));
+        const float srcHeight = static_cast<float>(std::clamp(presentHeight, 1u, static_cast<uint32_t>(frameTex.height)));
+#else
         const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
+#endif
         const float screenWidth = static_cast<float>(GetScreenWidth());
         const float screenHeight = static_cast<float>(GetScreenHeight());
+#if defined(__ANDROID__)
+        // Drakengard's NTSC scanout uses non-square pixels for a 4:3 display.
+        constexpr float displayAspect = 4.0f / 3.0f;
+        const float dstHeight = std::min(screenHeight, screenWidth / displayAspect);
+        const float dstWidth = dstHeight * displayAspect;
+#else
         const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
         const float dstWidth = srcWidth * scale;
         const float dstHeight = srcHeight * scale;
+#endif
         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
         const Rectangle dstRect{
             (screenWidth - dstWidth) * 0.5f,
@@ -3612,7 +3633,12 @@ void PS2Runtime::run()
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);
         }
-        EndDrawing();
+        {
+#if defined(__ANDROID__)
+            const AndroidTraceSection trace("Android present and frame pacing");
+#endif
+            EndDrawing();
+        }
 
         if (WindowShouldClose())
         {

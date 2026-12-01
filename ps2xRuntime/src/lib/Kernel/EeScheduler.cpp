@@ -1,4 +1,5 @@
 #include "runtime/ee_scheduler.h"
+#include "runtime/android_trace.h"
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -1953,6 +1954,10 @@ void EeScheduler::processEvent(const EeEvent &event)
         requestStop();
         break;
     case EeEventType::VBlankStart:
+    {
+#if defined(__ANDROID__)
+        const AndroidTraceSection trace("PS2 guest VSync");
+#endif
         ++m_vsyncTick;
         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
         if ((m_vsyncTick & 1u) != 0u)
@@ -1990,6 +1995,7 @@ void EeScheduler::processEvent(const EeEvent &event)
         // Backstop for a GS FINISH that landed after the DMA path last checked.
         m_runtime.raisePendingGsInterrupts();
         break;
+    }
     case EeEventType::ExternalWake:
         completeExternalWait(event.id, event.value, KE_OK);
         break;

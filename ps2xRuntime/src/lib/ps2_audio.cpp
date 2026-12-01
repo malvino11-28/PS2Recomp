@@ -1,6 +1,12 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_host_backend.h"
+#include "runtime/android_trace.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <chrono>
+#include <cinttypes>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -97,6 +103,17 @@ struct PS2AudioBackend::Impl
     std::atomic<uint64_t> underruns{0};
     std::atomic<uint64_t> droppedFrames{0};
     uint64_t pushedFrames = 0;
+#if defined(__ANDROID__)
+    std::atomic<uint64_t> requestedFrames{0};
+    std::atomic<uint64_t> silentFrames{0};
+    uint64_t nextReportFrame = 12000;
+    uint64_t lastReportedPushed = 0;
+    uint64_t lastReportedRequested = 0;
+    uint64_t lastReportedSilent = 0;
+    std::chrono::steady_clock::time_point lastReport = std::chrono::steady_clock::now();
+
+    void reportAudioProgress(uint64_t write);
+#endif
     std::FILE *dump = nullptr;
 #if !defined(PLATFORM_VITA)
     AudioStream stream{};
@@ -148,10 +165,50 @@ void PS2AudioBackend::Impl::pull(int16_t *out, unsigned int frames)
     }
     if (produced < frames)
         std::memset(out + produced * 2u, 0, (frames - produced) * 2u * sizeof(int16_t));
+#if defined(__ANDROID__)
+    requestedFrames.fetch_add(frames, std::memory_order_relaxed);
+    if (produced < frames)
+        silentFrames.fetch_add(frames - produced, std::memory_order_relaxed);
+#endif
 }
+
+#if defined(__ANDROID__)
+void PS2AudioBackend::Impl::reportAudioProgress(uint64_t write)
+{
+    if (pushedFrames < nextReportFrame)
+        return;
+    nextReportFrame = pushedFrames + 12000u;
+
+    const auto now = std::chrono::steady_clock::now();
+    const double seconds = std::chrono::duration<double>(now - lastReport).count();
+    if (seconds < 1.0)
+        return;
+
+    const uint64_t requested = requestedFrames.load(std::memory_order_relaxed);
+    const uint64_t silent = silentFrames.load(std::memory_order_relaxed);
+    const uint64_t queued = write - readPos.load(std::memory_order_acquire);
+    const uint64_t producedInInterval = pushedFrames - lastReportedPushed;
+    const uint64_t requestedInInterval = requested - lastReportedRequested;
+    __android_log_print(ANDROID_LOG_INFO, "ps2x",
+                        "[audio] %.2fs produced=%" PRIu64 " requested=%" PRIu64
+                        " silent=%" PRIu64 " queued=%" PRIu64 " underruns_total=%" PRIu64
+                        " dropped_total=%" PRIu64 " producer_hz=%.0f device_hz=%.0f",
+                        seconds, producedInInterval, requestedInInterval, silent - lastReportedSilent,
+                        queued, underruns.load(std::memory_order_relaxed), droppedFrames.load(std::memory_order_relaxed),
+                        static_cast<double>(producedInInterval) / seconds,
+                        static_cast<double>(requestedInInterval) / seconds);
+    lastReport = now;
+    lastReportedPushed = pushedFrames;
+    lastReportedRequested = requested;
+    lastReportedSilent = silent;
+}
+#endif
 
 void PS2AudioBackend::Impl::streamCallback(void *buffer, unsigned int frames)
 {
+#if defined(__ANDROID__)
+    const AndroidTraceSection trace("PS2 audio callback");
+#endif
     if (Impl *owner = s_streamOwner.load(std::memory_order_acquire))
         owner->pull(static_cast<int16_t *>(buffer), frames);
     else
@@ -224,6 +281,9 @@ void PS2AudioBackend::pushOutput(const int16_t *stereo, size_t frames)
         impl.ring[slot + 1u] = stereo[i * 2u + 1u];
     }
     impl.writePos.store(write + count, std::memory_order_release);
+#if defined(__ANDROID__)
+    impl.reportAudioProgress(write + count);
+#endif
 }
 
 PS2AudioBackend::PS2AudioBackend() : m_impl(std::make_unique<Impl>())
