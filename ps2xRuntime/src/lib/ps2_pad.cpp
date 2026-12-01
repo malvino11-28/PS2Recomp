@@ -9,6 +9,28 @@
 #include <string>
 #include <vector>
 
+#if defined(__ANDROID__)
+#include <jni.h>
+#include "runtime/android_virtual_pad.h"
+
+namespace
+{
+    ps2x::input::VirtualPad androidVirtualPad;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ps2x_runner_GameActivity_updatePad(JNIEnv *, jclass, jfloat x, jfloat y, jboolean stick, jint buttons)
+{
+    androidVirtualPad.update({x, y, stick != JNI_FALSE, static_cast<unsigned>(buttons)});
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ps2x_runner_GameActivity_resetPad(JNIEnv *, jclass)
+{
+    androidVirtualPad.reset();
+}
+#endif
+
 namespace
 {
     constexpr uint8_t kPadAnalogMarker = 0x73;
@@ -298,6 +320,22 @@ bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
     data[7] = stickByte(axes[1]);
     data[4] = stickByte(axes[2]);
     data[5] = stickByte(axes[3]);
+
+#if defined(__ANDROID__)
+    if (port == 0)
+    {
+        const auto touch = androidVirtualPad.read();
+        // Same order as the three touch buttons in VirtualPadView.
+        if (touch.buttons & 1u) btns &= static_cast<uint16_t>(~PAD_SQUARE);
+        if (touch.buttons & 2u) btns &= static_cast<uint16_t>(~PAD_CROSS);
+        if (touch.buttons & 4u) btns &= static_cast<uint16_t>(~PAD_START);
+        if (touch.stick)
+        {
+            data[6] = stickByte(touch.x);
+            data[7] = stickByte(touch.y);
+        }
+    }
+#endif
 
     btns &= static_cast<uint16_t>(~autoPadPressedMask());
 

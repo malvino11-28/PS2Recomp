@@ -27,6 +27,20 @@
         <item>Jogos Salvos</item>
     </string-array>
 
+    <string name="launcher_language_scope">Idioma do launcher e dos rótulos na tela.</string>
+    <string name="launcher_filter_title">Filtro da imagem</string>
+    <string name="launcher_filter_point">Nítido (padrão)</string>
+    <string name="launcher_filter_linear">Suave (experimental)</string>
+    <string name="launcher_filter_info">Suave usa interpolação bilinear na saída. Ambos mantêm a proporção 4:3 e a resolução interna do jogo.</string>
+    <string name="launcher_touch">Controles virtuais na tela</string>
+    <string name="launcher_touch_info">Use o analógico para mover e navegar. Quadrado ataca, X confirma e Start envia o comando do controle original.</string>
+    <string name="launcher_pt">Português</string>
+    <string name="launcher_en">English</string>
+    <string name="pad_attack">□ Ataque</string>
+    <string name="pad_confirm">✕ Confirmar</string>
+    <string name="pad_start">Start</string>
+    <string name="pad_overlay">Controles virtuais do jogo</string>
+
     <color name="launcher_icon_background">#180C12</color>
     <style name="LauncherTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/launcher_icon_background</item>

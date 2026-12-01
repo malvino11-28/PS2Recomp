@@ -1,7 +1,7 @@
 package com.ps2x.runner;
 
 import android.app.Activity;
-import android.app.NativeActivity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -23,6 +23,7 @@ import java.util.concurrent.Future;
 public final class LauncherActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private Future<?> fileCheck;
+    private String displayedLanguage;
     private int checkId;
     private Button play;
     private Button retry;
@@ -32,8 +33,14 @@ public final class LauncherActivity extends Activity {
     private TextView copyHint;
 
     @Override
+    protected void attachBaseContext(Context base) {
+        super.attachBaseContext(LauncherPreferences.localized(base, LauncherPreferences.language(base)));
+    }
+
+    @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        displayedLanguage = LauncherPreferences.language(this);
         LauncherUi ui = new LauncherUi(this);
         Configuration config = getResources().getConfiguration();
         boolean wide = config.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -62,7 +69,7 @@ public final class LauncherActivity extends Activity {
         play.setEnabled(false);
         play.setOnClickListener(view -> {
             play.setEnabled(false);
-            startActivity(new Intent(this, NativeActivity.class));
+            startActivity(LauncherPreferences.gameIntent(this));
         });
         ui.append(menu, play, 0);
         Button settings = ui.button(getText(R.string.launcher_settings), false);
@@ -106,6 +113,10 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (!displayedLanguage.equals(LauncherPreferences.language(this))) {
+            recreate();
+            return;
+        }
         refreshGameFiles();
     }
 

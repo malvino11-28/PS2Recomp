@@ -8,6 +8,7 @@
 
         <activity
             android:name=".LauncherActivity"
+            android:screenOrientation="landscape"
             android:exported="true"
             android:theme="@style/LauncherTheme">
             <intent-filter>
@@ -18,11 +19,12 @@
 
         <activity
             android:name=".LauncherSettingsActivity"
+            android:screenOrientation="landscape"
             android:exported="false"
             android:theme="@style/LauncherTheme" />
 
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".GameActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:screenOrientation="landscape"
             android:process=":game"

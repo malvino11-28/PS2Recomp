@@ -3437,6 +3437,11 @@ void PS2Runtime::run()
     Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
     Texture2D frameTex = LoadTextureFromImage(blank);
     UnloadImage(blank);
+#if defined(__ANDROID__)
+    const char *textureFilter = std::getenv("PS2X_ANDROID_TEXTURE_FILTER");
+    SetTextureFilter(frameTex, textureFilter && std::strcmp(textureFilter, "bilinear") == 0
+                               ? TEXTURE_FILTER_BILINEAR : TEXTURE_FILTER_POINT);
+#endif
 #endif
 
     std::atomic<bool> gameThreadFinished{false};

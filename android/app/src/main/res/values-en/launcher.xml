@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launcher_version">Version %1$s</string>
+    <string name="launcher_version_unknown">Version unavailable</string>
+    <string name="launcher_play">PLAY</string>
+    <string name="launcher_settings">SETTINGS</string>
+    <string name="launcher_exit">EXIT</string>
+    <string name="launcher_back">BACK</string>
+    <string name="launcher_retry">CHECK FILES</string>
+    <string name="launcher_checking">Checking game files…</string>
+    <string name="launcher_ready">Game files ready</string>
+    <string name="launcher_incomplete">Game files incomplete</string>
+    <string name="launcher_cannot_check">Unable to check game files</string>
+    <string name="launcher_region_unknown">Region not identified</string>
+    <string name="launcher_missing_file">Missing, unreadable or incomplete: %1$s</string>
+    <string name="launcher_unsupported">The ELF does not match the supported USA 1.00 edition.</string>
+    <string name="launcher_copy_hint">Prepare your ISO with prepare_game.py and copy the contents of iso_extracted to the app files folder.</string>
+    <string name="launcher_soon">Coming soon</string>
+    <string name="launcher_language_scope">Changes the launcher and on-screen labels.</string>
+    <string name="launcher_filter_title">Image filtering</string>
+    <string name="launcher_filter_point">Sharp (default)</string>
+    <string name="launcher_filter_linear">Smooth (experimental)</string>
+    <string name="launcher_filter_info">Smooth uses bilinear interpolation for display. Both options keep the 4:3 aspect ratio and the internal game resolution.</string>
+    <string name="launcher_touch">On-screen controls</string>
+    <string name="launcher_touch_info">Use the stick to move and navigate. Square attacks, X confirms, and Start sends the original controller command.</string>
+    <string name="launcher_pt">Português</string>
+    <string name="launcher_en">English</string>
+    <string name="pad_attack">□ Attack</string>
+    <string name="pad_confirm">✕ Confirm</string>
+    <string name="pad_start">Start</string>
+    <string name="pad_overlay">Virtual game controls</string>
+    <string-array name="launcher_settings_tabs">
+        <item>Files</item>
+        <item>Controls</item>
+        <item>Video</item>
+        <item>Audio</item>
+        <item>Language</item>
+        <item>Saved Games</item>
+    </string-array>
+</resources>
