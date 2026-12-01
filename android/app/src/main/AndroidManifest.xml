@@ -2,25 +2,34 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application
-        android:label="PS2 Recomp"
-        android:hasCode="false"
+        android:label="@string/launcher_title"
+        android:icon="@mipmap/ic_launcher"
         android:isGame="true">
+
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:theme="@style/LauncherTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".LauncherSettingsActivity"
+            android:exported="false"
+            android:theme="@style/LauncherTheme" />
 
         <activity
             android:name="android.app.NativeActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation"
             android:screenOrientation="landscape"
-            android:exported="true">
-
-            <!-- Runner shared library built by ps2xRuntime/CMakeLists.txt -->
+            android:process=":game"
+            android:exported="false">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="ps2EntryRunner" />
-
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
         </activity>
     </application>
 

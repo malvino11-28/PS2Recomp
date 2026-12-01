@@ -23,6 +23,7 @@ android {
         targetSdk 34
         versionCode 1
         versionName '0.1.0'
+        resValue 'string', 'ps2x_boot_elf', ps2xBootElf
 
         externalNativeBuild {
             cmake {

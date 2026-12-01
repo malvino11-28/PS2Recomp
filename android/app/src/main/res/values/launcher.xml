@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launcher_title" translatable="false">ANGRecompAndroid</string>
+    <string name="launcher_version">Versão %1$s</string>
+    <string name="launcher_version_unknown">Versão indisponível</string>
+    <string name="launcher_play">JOGAR</string>
+    <string name="launcher_settings">CONFIGURAÇÕES</string>
+    <string name="launcher_exit">SAIR</string>
+    <string name="launcher_back">VOLTAR</string>
+    <string name="launcher_retry">VERIFICAR ARQUIVOS</string>
+    <string name="launcher_checking">Verificando os arquivos do jogo…</string>
+    <string name="launcher_ready">Arquivos do jogo prontos</string>
+    <string name="launcher_incomplete">Arquivos do jogo incompletos</string>
+    <string name="launcher_cannot_check">Não foi possível verificar os arquivos</string>
+    <string name="launcher_region_usa" translatable="false">USA / NTSC-U (SLUS_207.32)</string>
+    <string name="launcher_region_unknown">Região não identificada</string>
+    <string name="launcher_missing_file">Ausente, inacessível ou incompleto: %1$s</string>
+    <string name="launcher_unsupported">O ELF não corresponde à edição USA 1.00 suportada.</string>
+    <string name="launcher_copy_hint">Prepare a sua ISO com prepare_game.py e copie o conteúdo de iso_extracted para a pasta de arquivos do app.</string>
+    <string name="launcher_soon">Em breve</string>
+    <string-array name="launcher_settings_tabs">
+        <item>Arquivos</item>
+        <item>Controles</item>
+        <item>Vídeo</item>
+        <item>Áudio</item>
+        <item>Idioma</item>
+        <item>Jogos Salvos</item>
+    </string-array>
+
+    <color name="launcher_icon_background">#180C12</color>
+    <style name="LauncherTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/launcher_icon_background</item>
+        <item name="android:statusBarColor">@color/launcher_icon_background</item>
+        <item name="android:navigationBarColor">@color/launcher_icon_background</item>
+        <item name="android:colorAccent">#E7BA8D</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
