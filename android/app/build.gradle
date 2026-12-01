@@ -2,8 +2,15 @@ plugins {
     id 'com.android.application'
 }
 
-// Override with: gradlew assembleRelease -Pps2xBootElf=/absolute/path/on/device.elf
-def ps2xBootElf = project.findProperty('ps2xBootElf') ?: '/storage/emulated/0/Android/data/com.ps2x.runner/files/game.elf'
+// Override with: gradle -Pps2xBootElf=/absolute/path/on/device.elf :app:assembleRelease
+def ps2xBootElf = project.findProperty('ps2xBootElf') ?: '/storage/emulated/0/Android/data/com.ps2x.runner/files/SLUS_207.32'
+
+// Keep the generated game inputs under android/build and read the overrides from the checkout.
+def gameRootOverride = providers.gradleProperty('ps2xGameRoot').map { rootProject.file(it) }.orNull
+def gameRoot = gameRootOverride ?: rootProject.file('build/game')
+def overridesDir = gameRootOverride ? '' : rootProject.file('../../../src').absolutePath
+def cmakePath = { String path -> path.replace(File.separator, '/') }
+def runtimeHook = rootProject.file('cmake/arm64-vu.cmake')
 
 android {
     namespace 'com.ps2x.runner'
@@ -24,7 +31,11 @@ android {
                         '-DPS2X_BUILD_TEST=OFF',
                         '-DPS2X_BUILD_STUDIO=OFF',
                         '-DPS2X_ENABLE_SCCACHE=OFF',
-                        '-DPS2X_RUNNER_UNITY_BUILD_BATCH_SIZE=32',
+                        '-DPS2X_ENABLE_RUNNER_UNITY_BUILD=OFF',
+                        "-DCMAKE_PROJECT_PS2Runtime_INCLUDE=${cmakePath(runtimeHook.absolutePath)}",
+                        "-DPS2X_GAME_RECOMP_DIR=${cmakePath(new File(gameRoot, 'recomp/batched').absolutePath)}",
+                        "-DPS2X_GAME_SRC_DIR=${cmakePath(new File(gameRoot, 'src').absolutePath)}",
+                        "-DPS2X_ANDROID_GAME_OVERRIDES_DIR=${cmakePath(overridesDir)}",
                         '-DANDROID_CPP_FEATURES=rtti exceptions',
                         "-DPS2X_DEFAULT_BOOT_ELF=${ps2xBootElf}"
                 targets 'ps2EntryRunner'
@@ -32,7 +43,7 @@ android {
         }
 
         ndk {
-            abiFilters 'arm64-v8a', 'x86_64'
+            abiFilters 'arm64-v8a'
         }
     }
 

@@ -2,20 +2,30 @@
 
 ## Requirements
 
-- Android Studio (recommended) or a local Gradle 8.7+ / JDK 17 install
-- Android SDK 34 + NDK (installed automatically by Android Studio on first sync)
-- CMake 3.22.1 from the SDK (Android Studio installs it on demand)
+- Windows, Python 3.10 or newer, and a local Drakengard USA ISO (SLUS-20732, version 1.00)
+- Android Studio or Gradle 8.9 with JDK 17 or 21
+- Android SDK 34, NDK 28.2.13676358 and SDK CMake 3.22.1
+- Git and network access for the initial host toolchain and CMake dependency downloads
 
 ## Building
 
-Option A — Android Studio: open the `android/` folder and run the `app` configuration.
-Option B — command line (no wrapper is committed; generate it once):
+In a recursive checkout of `malvino11-28/ANGRecompAndroid`, run these commands
+from `external/PS2Recomp/android`:
 
-```sh
-cd android
-gradle wrapper --gradle-version 8.9
-./gradlew assembleRelease
+```powershell
+python prepare_game.py --iso "D:/path/to/Drakengard.iso"
+gradle :app:assembleRelease
 ```
+
+Preparation verifies the disc, extracts its files, builds the host analyzer and
+recompiler, and generates the EE and VU sources. The Android build uses these
+inputs in `build/game/` and the Drakengard overrides in the parent checkout's
+`src/`. Preparation and APK outputs are ignored by Git. You can also open the
+Android project in Android Studio after preparation.
+
+The native target is `ps2EntryRunner` for `arm64-v8a` with minimum API 28.
+The optional `-Pps2xGameRoot=D:/path/to/drakengard` still accepts a pre-generated
+tree containing `src/` and `recomp/batched/`.
 
 APK output: `android/app/build/outputs/apk/release/app-release.apk`.
 
@@ -26,11 +36,11 @@ Since there is no argv on Android, the guest ELF path comes from
 (`android/gradle.properties`, or `-Pps2xBootElf=...` on the command line).
 
 
-```sh
-adb install app/build/outputs/apk/release/app-release.apk
-adb shell mkdir -p /storage/emulated/0/Android/data/com.ps2x.runner/files
-adb push "path/to/game/." /storage/emulated/0/Android/data/com.ps2x.runner/files/
+```powershell
+$gameFiles = '/storage/emulated/0/Android/data/com.ps2x.runner/files'
+adb install -r app/build/outputs/apk/release/app-release.apk
+adb shell mkdir -p $gameFiles
+adb push build/game/iso_extracted/. "$gameFiles/"
 ```
 
-Logs: raylib output goes to logcat (`adb logcat -s raylib`); runtime `std::cout`/`cerr`
-output is not redirected to logcat yet.
+View raylib and runtime logs with `adb logcat -s raylib ps2x`.
