@@ -57,9 +57,10 @@ final class IsoImportJob implements IsoImport.Listener {
     }
 
     static synchronized void start(Context context, Uri uri) {
-        if (isRunning()) {
+        if (isRunning() || GameDataRemovalJob.isRunning()) {
             return;
         }
+        GameDataRemovalJob.clearCompleted();
         IsoImportJob job = new IsoImportJob(context.getApplicationContext(), uri);
         current = job;
         job.worker.start();
@@ -72,6 +73,12 @@ final class IsoImportJob implements IsoImport.Listener {
     static boolean isRunning() {
         IsoImportJob job = current;
         return job != null && job.outcome == null;
+    }
+
+    static void clearCompleted() {
+        if (!isRunning()) {
+            current = null;
+        }
     }
 
     Progress progress() {

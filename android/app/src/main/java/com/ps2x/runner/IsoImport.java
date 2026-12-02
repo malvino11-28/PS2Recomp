@@ -26,12 +26,10 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.locks.ReentrantLock;
 
 final class IsoImport {
     private static final int BUFFER_SIZE = 1024 * 1024;
     private static final long STORAGE_RESERVE = 8L * BUFFER_SIZE;
-    private static final ReentrantLock STORAGE = new ReentrantLock();
 
     enum Phase { VALIDATING, COPYING, EXTRACTING, INSTALLING }
 
@@ -61,25 +59,27 @@ final class IsoImport {
     }
 
     static boolean recover(Context context) throws IOException {
-        if (!STORAGE.tryLock()) {
-            return false;
-        }
-        try {
-            File root = destination(context);
-            if (root != null) {
-                new GameDataInstall(root.toPath(), discInventory(context).keySet()).recover();
+        try (GameDataLock lock = GameDataLock.tryAcquire(context)) {
+            if (lock == null) {
+                return false;
             }
+            recoverLocked(context);
             return true;
-        } finally {
-            STORAGE.unlock();
+        }
+    }
+
+    static void recoverLocked(Context context) throws IOException {
+        File root = destination(context);
+        if (root != null) {
+            new GameDataInstall(root.toPath(), discInventory(context).keySet()).recover();
         }
     }
 
     static void run(Context context, Uri uri, Listener listener) throws IOException, InterruptedException {
-        if (!STORAGE.tryLock()) {
-            throw new Failure(Reason.BUSY);
-        }
-        try {
+        try (GameDataLock lock = GameDataLock.tryAcquire(context)) {
+            if (lock == null) {
+                throw new Failure(Reason.BUSY);
+            }
             File root = destination(context);
             if (root == null) {
                 throw new Failure(Reason.STORAGE_UNAVAILABLE);
@@ -119,12 +119,10 @@ final class IsoImport {
                 // The install is committed. Retry removing the backup during the next readiness check.
                 Log.w("IsoImport", "Could not clean the completed import workspace", error);
             }
-        } finally {
-            STORAGE.unlock();
         }
     }
 
-    private static File destination(Context context) throws IOException {
+    static File destination(Context context) throws IOException {
         File external = context.getExternalFilesDir(null);
         File boot = new File(context.getString(R.string.ps2x_boot_elf));
         if (external == null || !external.isDirectory() || !GameFiles.DISC_ELF.equals(boot.getName())) {
@@ -135,7 +133,7 @@ final class IsoImport {
         return configuredRoot != null && appRoot.equals(configuredRoot.getCanonicalFile()) ? appRoot : null;
     }
 
-    private static Map<String, Long> discInventory(Context context) throws IOException {
+    static Map<String, Long> discInventory(Context context) throws IOException {
         Map<String, Long> expected = GameFiles.readInventory(
                 context.getResources().openRawResource(R.raw.drakengard_usa_files));
         expected.put(GameFiles.DISC_ELF, GameFiles.ELF_SIZE);

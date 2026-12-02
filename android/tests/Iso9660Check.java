@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,7 +22,35 @@ public final class Iso9660Check {
     private static final int MODULES_RECORD = ELF_RECORD + 46;
     private static final long LARGE_SECTOR = 2_200_000;
 
+    private static void checkDisc(Path image, Path inventory) throws IOException {
+        Map<String, Long> expected = GameFiles.readInventory(Files.newInputStream(inventory));
+        expected.put(GameFiles.DISC_ELF, GameFiles.ELF_SIZE);
+        try (FileChannel input = FileChannel.open(image, StandardOpenOption.READ)) {
+            Map<String, Iso9660.Entry> files = Iso9660.readFiles(input, input.size(), () -> false);
+            for (Map.Entry<String, Long> wanted : expected.entrySet()) {
+                Iso9660.Entry entry = files.get(wanted.getKey());
+                check(entry != null && entry.size == wanted.getValue(), "Incorrect disc entry " + wanted.getKey());
+            }
+            Iso9660.Entry elf = files.get(GameFiles.DISC_ELF);
+            MessageDigest digest = GameFiles.newSha256();
+            ByteBuffer buffer = ByteBuffer.allocate(64 * 1024);
+            for (long copied = 0; copied < elf.size;) {
+                int count = (int) Math.min(buffer.capacity(), elf.size - copied);
+                buffer.clear();
+                buffer.limit(count);
+                Iso9660.readFully(input, elf.offset + copied, buffer);
+                digest.update(buffer.array(), 0, count);
+                copied += count;
+            }
+            check(GameFiles.matchesElf(elf.size, digest.digest()), "Unsupported game executable");
+            System.out.println("Local ISO inventory and boot SHA-256 verified");
+        }
+    }
+
     public static void main(String[] args) throws IOException {
+        if (args.length == 2) {
+            checkDisc(Paths.get(args[0]), Paths.get(args[1]));
+        }
         Path image = Files.createTempFile("iso9660-check-", ".iso");
         try {
             byte[] baseline = fixture();

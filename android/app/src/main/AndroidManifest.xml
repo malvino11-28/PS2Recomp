@@ -34,6 +34,9 @@
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="ps2EntryRunner" />
+            <meta-data
+                android:name="android.app.func_name"
+                android:value="PS2XNativeActivity_onCreate" />
         </activity>
     </application>
 

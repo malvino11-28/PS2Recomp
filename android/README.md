@@ -56,6 +56,20 @@ of a streamed ISO, download it to the phone and select the local copy instead.
 The app uses the selected URI and its own external files directory. Builds
 with a custom boot ELF outside that directory still use manual installation.
 
+## Removing extracted game files
+
+Close the game, then choose **Settings > Files > Delete game files** and review
+the confirmation. The launcher estimates the space it can free. It removes the
+known disc files, including manually copied files at those paths, and cleans
+the import workspace. The source ISO, launcher preferences and memory cards
+(`mc0` and `mc1`) are preserved. An active game or import blocks removal. After
+removal, you can import the ISO again.
+
+ISO import and removal in alpha.2 were tested successfully on the Galaxy A54
+(SM-A546E, Mali-G68). Snapdragon devices, including the Galaxy S23, have not
+been tested. Earlier A54 builds reached gameplay, with very low frame rates
+and audible dropouts.
+
 ## Manual installation
 
 Since there is no argv on Android, the guest ELF path comes from

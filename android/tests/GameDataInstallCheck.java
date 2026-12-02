@@ -54,7 +54,33 @@ public final class GameDataInstallCheck {
             requireValue(root, "mc0/save", 3);
             requireValue(root, "MODULES/OTHER.IRX", 4);
             require(!Files.exists(work));
-            System.out.println("Disc install and recovery checks passed");
+            Files.createDirectory(root.resolve("MODULES/BLOCKED.IRX"));
+            List<String> blocked = Arrays.asList("SYSTEM.CNF", "MODULES/BLOCKED.IRX");
+            try {
+                GameDataRemoval.remove(root, blocked);
+                throw new AssertionError("Removal accepted a directory in place of a file");
+            } catch (IOException expected) {
+                requireValue(root, "SYSTEM.CNF", 5);
+            }
+            write(root, "mc1/save", 8);
+            write(root, "launcher-preferences", 9);
+            require(GameDataRemoval.estimateBytes(root, PATHS) == 3);
+            require(GameDataRemoval.remove(root, PATHS));
+            require(GameDataRemoval.estimateBytes(root, PATHS) == 0);
+            require(GameDataRemoval.remove(root, PATHS));
+            for (String name : PATHS) {
+                require(Files.notExists(root.resolve(name)));
+            }
+            requireValue(root, "mc0/save", 3);
+            requireValue(root, "mc1/save", 8);
+            requireValue(root, "launcher-preferences", 9);
+            requireValue(root, "MODULES/OTHER.IRX", 4);
+            require(Files.isDirectory(root.resolve("MODULES/BLOCKED.IRX")));
+            stageFiles(install);
+            install.install();
+            install.recover();
+            requireValue(root, "SLUS_207.32", 7);
+            System.out.println("Disc install, recovery, removal and reimport checks passed");
         } finally {
             try (Stream<Path> files = Files.walk(root)) {
                 for (Path path : files.sorted(Comparator.reverseOrder()).collect(Collectors.toList())) {

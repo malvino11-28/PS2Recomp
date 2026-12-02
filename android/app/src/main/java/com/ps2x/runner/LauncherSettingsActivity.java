@@ -1,6 +1,7 @@
 package com.ps2x.runner;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -20,6 +21,7 @@ import android.widget.RadioGroup;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.io.IOException;
 import java.util.function.IntConsumer;
 
 public final class LauncherSettingsActivity extends Activity {
@@ -28,18 +30,20 @@ public final class LauncherSettingsActivity extends Activity {
     private static final int PICK_ISO = 1;
 
     private final Handler mainThread = new Handler(Looper.getMainLooper());
-    private final Runnable updateImport = this::refreshImport;
+    private final Runnable updateFileOperations = this::refreshFileOperations;
     private boolean visible;
     private int selectedTab;
     private LinearLayout tabBody;
     private LauncherUi ui;
     private SharedPreferences preferences;
     private Button selectIso;
+    private Button removeGameData;
+    private AlertDialog removalConfirmation;
     private Button confirmCopy;
     private Button cancelImport;
-    private TextView importStatus;
+    private TextView fileStatus;
     private TextView importAmounts;
-    private ProgressBar importProgress;
+    private ProgressBar fileProgress;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -97,7 +101,7 @@ public final class LauncherSettingsActivity extends Activity {
         }
         title.setText(names[selectedTab]);
         tabBody.removeAllViews();
-        mainThread.removeCallbacks(updateImport);
+        mainThread.removeCallbacks(updateFileOperations);
         switch (selectedTab) {
             case FILES_TAB:
                 showFiles();
@@ -121,14 +125,17 @@ public final class LauncherSettingsActivity extends Activity {
         selectIso = ui.button(getText(R.string.launcher_iso_select), true);
         selectIso.setOnClickListener(view -> pickIso());
         ui.append(tabBody, selectIso, 12);
+        removeGameData = ui.button(getText(R.string.launcher_remove_data), false);
+        removeGameData.setOnClickListener(view -> confirmRemoval());
+        ui.append(tabBody, removeGameData, 8);
 
-        importStatus = ui.text("", 15, LauncherUi.GOLD, false);
-        importStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        ui.append(tabBody, importStatus, 8);
-        importProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        importProgress.setMax(100);
-        importProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        ui.append(tabBody, importProgress, 8);
+        fileStatus = ui.text("", 15, LauncherUi.GOLD, false);
+        fileStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.append(tabBody, fileStatus, 8);
+        fileProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        fileProgress.setMax(100);
+        fileProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        ui.append(tabBody, fileProgress, 8);
         importAmounts = ui.text("", 14, LauncherUi.MUTED, false);
         ui.append(tabBody, importAmounts, 4);
 
@@ -137,7 +144,7 @@ public final class LauncherSettingsActivity extends Activity {
             IsoImportJob job = IsoImportJob.current();
             if (job != null) {
                 job.acceptCopy();
-                refreshImport();
+                refreshFileOperations();
             }
         });
         ui.append(tabBody, confirmCopy, 8);
@@ -146,30 +153,33 @@ public final class LauncherSettingsActivity extends Activity {
             IsoImportJob job = IsoImportJob.current();
             if (job != null) {
                 job.cancel();
-                refreshImport();
+                refreshFileOperations();
             }
         });
         ui.append(tabBody, cancelImport, 8);
-        refreshImport();
+        refreshFileOperations();
     }
 
     @Override
     protected void onStart() {
         super.onStart();
         visible = true;
-        refreshImport();
+        refreshFileOperations();
     }
 
     @Override
     protected void onStop() {
         visible = false;
-        mainThread.removeCallbacks(updateImport);
+        mainThread.removeCallbacks(updateFileOperations);
+        if (removalConfirmation != null) {
+            removalConfirmation.dismiss();
+        }
         super.onStop();
     }
 
     @SuppressWarnings("deprecation")
     private void pickIso() {
-        if (IsoImportJob.isRunning()) {
+        if (IsoImportJob.isRunning() || GameDataRemovalJob.isRunning()) {
             return;
         }
         // Some providers report ISO files as generic binary data. Validate the selected contents.
@@ -179,7 +189,7 @@ public final class LauncherSettingsActivity extends Activity {
         try {
             startActivityForResult(picker, PICK_ISO);
         } catch (ActivityNotFoundException error) {
-            showImportStatus(getText(R.string.launcher_iso_no_picker), true);
+            showFileStatus(getText(R.string.launcher_iso_no_picker), true);
         }
     }
 
@@ -188,33 +198,84 @@ public final class LauncherSettingsActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == PICK_ISO && result == RESULT_OK && data != null && data.getData() != null) {
-            IsoImportJob.start(this, data.getData());
-            refreshImport();
+            if (!GameDataRemovalJob.isRunning()) {
+                IsoImportJob.start(this, data.getData());
+            }
+            refreshFileOperations();
         }
     }
 
-    private void refreshImport() {
-        mainThread.removeCallbacks(updateImport);
+    private void confirmRemoval() {
+        if (IsoImportJob.isRunning() || GameDataRemovalJob.isRunning()) {
+            return;
+        }
+        CharSequence summary = getText(R.string.launcher_remove_confirm);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.launcher_remove_data)
+                .setMessage(summary + "\n\n" + getText(R.string.launcher_remove_estimating))
+                .setNegativeButton(R.string.launcher_remove_cancel, null)
+                .setPositiveButton(R.string.launcher_remove_continue, (confirmation, button) -> {
+                    GameDataRemovalJob.start(this);
+                    refreshFileOperations();
+                })
+                .create();
+        removalConfirmation = dialog;
+        dialog.setOnDismissListener(confirmation -> removalConfirmation = null);
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+
+        Context context = getApplicationContext();
+        new Thread(() -> {
+            long bytes;
+            try {
+                bytes = GameDataRemovalJob.estimateBytes(context);
+            } catch (IOException | SecurityException error) {
+                bytes = -1;
+            }
+            long estimate = bytes;
+            runOnUiThread(() -> {
+                if (removalConfirmation != dialog || !dialog.isShowing()) {
+                    return;
+                }
+                dialog.setMessage(estimate > 0
+                        ? summary + "\n\n" + getString(R.string.launcher_remove_space,
+                                Formatter.formatFileSize(this, estimate))
+                        : summary);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);
+            });
+        }, "Game file size estimate").start();
+    }
+
+    private void refreshFileOperations() {
+        mainThread.removeCallbacks(updateFileOperations);
         if (selectedTab != FILES_TAB) {
             return;
         }
         IsoImportJob job = IsoImportJob.current();
         IsoImportJob.Outcome outcome = job == null ? null : job.outcome();
         boolean busy = job != null && outcome == null;
-        selectIso.setEnabled(!busy);
+        GameDataRemovalJob removal = GameDataRemovalJob.current();
+        GameDataRemovalJob.Outcome removalOutcome = removal == null ? null : removal.outcome();
+        boolean removing = removal != null && removalOutcome == null;
+        selectIso.setEnabled(!busy && !removing);
+        removeGameData.setEnabled(!busy && !removing);
+        if (removal != null && !busy) {
+            refreshRemoval(removalOutcome);
+            return;
+        }
         if (!busy) {
             confirmCopy.setVisibility(View.GONE);
             cancelImport.setVisibility(View.GONE);
-            importProgress.setVisibility(View.GONE);
+            fileProgress.setVisibility(View.GONE);
             importAmounts.setVisibility(View.GONE);
             if (outcome == IsoImportJob.Outcome.READY) {
-                showImportStatus(getText(R.string.launcher_iso_ready), false);
+                showFileStatus(getText(R.string.launcher_iso_ready), false);
             } else if (outcome == IsoImportJob.Outcome.CANCELLED) {
-                showImportStatus(getText(R.string.launcher_iso_cancelled), false);
+                showFileStatus(getText(R.string.launcher_iso_cancelled), false);
             } else if (outcome == IsoImportJob.Outcome.FAILED) {
-                showImportStatus(getText(importFailureLabel(job.reason())), true);
+                showFileStatus(getText(importFailureLabel(job.reason())), true);
             } else {
-                importStatus.setVisibility(View.GONE);
+                fileStatus.setVisibility(View.GONE);
             }
             return;
         }
@@ -224,38 +285,67 @@ public final class LauncherSettingsActivity extends Activity {
         boolean cancelling = job.isCancelled();
         boolean awaitingCopy = !cancelling && copyBytes >= 0;
         if (cancelling) {
-            showImportStatus(getText(R.string.launcher_iso_cancelling), false);
+            showFileStatus(getText(R.string.launcher_iso_cancelling), false);
         } else if (awaitingCopy) {
-            showImportStatus(getString(R.string.launcher_iso_copy_notice,
+            showFileStatus(getString(R.string.launcher_iso_copy_notice,
                     Formatter.formatFileSize(this, copyBytes)), false);
         } else {
-            showImportStatus(getText(importPhaseLabel(progress.phase)), false);
+            showFileStatus(getText(importPhaseLabel(progress.phase)), false);
         }
         confirmCopy.setVisibility(awaitingCopy ? View.VISIBLE : View.GONE);
         boolean canCancel = !cancelling && progress.phase != IsoImport.Phase.INSTALLING;
         cancelImport.setVisibility(canCancel ? View.VISIBLE : View.GONE);
-        importProgress.setVisibility(awaitingCopy ? View.GONE : View.VISIBLE);
+        fileProgress.setVisibility(awaitingCopy ? View.GONE : View.VISIBLE);
         boolean showAmounts = !awaitingCopy && !cancelling && progress.total > 0;
-        importProgress.setIndeterminate(!showAmounts);
+        fileProgress.setIndeterminate(!showAmounts);
         importAmounts.setVisibility(showAmounts ? View.VISIBLE : View.GONE);
         if (showAmounts) {
             int percent = (int) Math.min(100, 100.0 * progress.done / progress.total);
-            importProgress.setProgress(percent);
+            fileProgress.setProgress(percent);
             importAmounts.setText(getString(R.string.launcher_iso_amount,
                     Formatter.formatFileSize(this, progress.done),
                     Formatter.formatFileSize(this, progress.total), percent));
         }
         if (visible) {
-            mainThread.postDelayed(updateImport, 250);
+            mainThread.postDelayed(updateFileOperations, 250);
         }
     }
 
-    private void showImportStatus(CharSequence message, boolean failed) {
-        if (!TextUtils.equals(importStatus.getText(), message)) {
-            importStatus.setText(message);
+    private void refreshRemoval(GameDataRemovalJob.Outcome outcome) {
+        confirmCopy.setVisibility(View.GONE);
+        cancelImport.setVisibility(View.GONE);
+        importAmounts.setVisibility(View.GONE);
+        fileProgress.setVisibility(outcome == null ? View.VISIBLE : View.GONE);
+        if (outcome == null) {
+            fileProgress.setIndeterminate(true);
+            showFileStatus(getText(R.string.launcher_remove_in_progress), false);
+            if (visible) {
+                mainThread.postDelayed(updateFileOperations, 250);
+            }
+            return;
         }
-        importStatus.setTextColor(failed ? LauncherUi.WARNING : LauncherUi.GOLD);
-        importStatus.setVisibility(View.VISIBLE);
+        switch (outcome) {
+            case REMOVED:
+                showFileStatus(getText(R.string.launcher_remove_done), false);
+                break;
+            case INCOMPLETE:
+                showFileStatus(getText(R.string.launcher_remove_incomplete), true);
+                break;
+            case BUSY:
+                showFileStatus(getText(R.string.launcher_remove_busy), true);
+                break;
+            case FAILED:
+                showFileStatus(getText(R.string.launcher_remove_failed), true);
+                break;
+        }
+    }
+
+    private void showFileStatus(CharSequence message, boolean failed) {
+        if (!TextUtils.equals(fileStatus.getText(), message)) {
+            fileStatus.setText(message);
+        }
+        fileStatus.setTextColor(failed ? LauncherUi.WARNING : LauncherUi.GOLD);
+        fileStatus.setVisibility(View.VISIBLE);
     }
 
     private static int importPhaseLabel(IsoImport.Phase phase) {

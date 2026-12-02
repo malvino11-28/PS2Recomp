@@ -25,7 +25,7 @@ import java.util.concurrent.Future;
 public final class LauncherActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainThread = new Handler(Looper.getMainLooper());
-    private final Runnable refreshAfterImport = this::pollImport;
+    private final Runnable refreshAfterFileOperation = this::pollFileOperation;
     private boolean resumed;
     private Future<?> fileCheck;
     private String displayedLanguage;
@@ -73,7 +73,7 @@ public final class LauncherActivity extends Activity {
         play = ui.button(getText(R.string.launcher_play), true);
         play.setEnabled(false);
         play.setOnClickListener(view -> {
-            if (IsoImportJob.isRunning()) {
+            if (fileOperationRunning()) {
                 refreshGameFiles();
                 return;
             }
@@ -133,7 +133,7 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
-        mainThread.removeCallbacks(refreshAfterImport);
+        mainThread.removeCallbacks(refreshAfterFileOperation);
         super.onPause();
     }
 
@@ -156,7 +156,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private void refreshGameFiles() {
-        mainThread.removeCallbacks(refreshAfterImport);
+        mainThread.removeCallbacks(refreshAfterFileOperation);
         int id = ++checkId;
         if (fileCheck != null) {
             fileCheck.cancel(true);
@@ -170,8 +170,8 @@ public final class LauncherActivity extends Activity {
         copyHint.setVisibility(View.GONE);
         retry.setVisibility(View.GONE);
 
-        if (IsoImportJob.isRunning()) {
-            showImportInProgress();
+        if (fileOperationRunning()) {
+            showFileOperationInProgress();
             return;
         }
 
@@ -186,8 +186,8 @@ public final class LauncherActivity extends Activity {
             GameFiles.Result checked = result;
             runOnUiThread(() -> {
                 if (resumed && id == checkId && !isFinishing()) {
-                    if (checked == null || IsoImportJob.isRunning()) {
-                        showImportInProgress();
+                    if (checked == null || fileOperationRunning()) {
+                        showFileOperationInProgress();
                     } else {
                         displayResult(checked);
                     }
@@ -196,14 +196,20 @@ public final class LauncherActivity extends Activity {
         });
     }
 
-    private void showImportInProgress() {
-        gameStatus.setText(R.string.launcher_iso_in_progress);
-        mainThread.postDelayed(refreshAfterImport, 350);
+    private static boolean fileOperationRunning() {
+        return IsoImportJob.isRunning() || GameDataRemovalJob.isRunning();
     }
 
-    private void pollImport() {
-        if (IsoImportJob.isRunning()) {
-            mainThread.postDelayed(refreshAfterImport, 350);
+    private void showFileOperationInProgress() {
+        gameStatus.setText(GameDataRemovalJob.isRunning() ? R.string.launcher_remove_in_progress
+                : IsoImportJob.isRunning() ? R.string.launcher_iso_in_progress
+                : R.string.launcher_checking);
+        mainThread.postDelayed(refreshAfterFileOperation, 350);
+    }
+
+    private void pollFileOperation() {
+        if (fileOperationRunning()) {
+            mainThread.postDelayed(refreshAfterFileOperation, 350);
         } else {
             refreshGameFiles();
         }
@@ -213,7 +219,9 @@ public final class LauncherActivity extends Activity {
         boolean ready = result.state == GameFiles.State.READY;
         gameStatus.setText(ready ? R.string.launcher_ready
                 : result.state == GameFiles.State.CHECK_FAILED
-                    ? R.string.launcher_cannot_check : R.string.launcher_incomplete);
+                    ? R.string.launcher_cannot_check
+                    : result.state == GameFiles.State.BOOT_MISSING
+                        ? R.string.launcher_files_not_found : R.string.launcher_incomplete);
         gameStatus.setTextColor(ready ? LauncherUi.GOLD : LauncherUi.WARNING);
         region.setText(result.recognized ? R.string.launcher_region_usa : R.string.launcher_region_unknown);
         region.setVisibility(View.VISIBLE);

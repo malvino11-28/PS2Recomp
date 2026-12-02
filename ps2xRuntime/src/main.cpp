@@ -18,6 +18,7 @@
 
 #if defined(__ANDROID__)
 #include <android/log.h>
+#include <android/native_activity.h>
 #include <unistd.h>
 #include <thread>
 #include <cstdio>
@@ -164,6 +165,26 @@ namespace
 #endif
     }
 }
+
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT void PS2XNativeActivity_onCreate(ANativeActivity *activity, void *state, size_t stateSize)
+{
+    // NativeActivity requires its normal Java lifecycle even when disc storage is busy.
+    // In that case, leave its native callbacks unset and do not start the raylib worker.
+    JNIEnv *env = activity->env;
+    jclass type = env->GetObjectClass(activity->clazz);
+    if (type == nullptr)
+    {
+        return;
+    }
+    jmethodID canStart = env->GetMethodID(type, "canStartNativeGame", "()Z");
+    env->DeleteLocalRef(type);
+    if (canStart != nullptr && env->CallBooleanMethod(activity->clazz, canStart) == JNI_TRUE)
+    {
+        ANativeActivity_onCreate(activity, state, stateSize);
+    }
+}
+#endif
 
 int main(int argc, char *argv[])
 {
