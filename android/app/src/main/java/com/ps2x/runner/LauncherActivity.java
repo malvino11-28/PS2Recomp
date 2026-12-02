@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -22,6 +24,9 @@ import java.util.concurrent.Future;
 
 public final class LauncherActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Handler mainThread = new Handler(Looper.getMainLooper());
+    private final Runnable refreshAfterImport = this::pollImport;
+    private boolean resumed;
     private Future<?> fileCheck;
     private String displayedLanguage;
     private int checkId;
@@ -68,6 +73,10 @@ public final class LauncherActivity extends Activity {
         play = ui.button(getText(R.string.launcher_play), true);
         play.setEnabled(false);
         play.setOnClickListener(view -> {
+            if (IsoImportJob.isRunning()) {
+                refreshGameFiles();
+                return;
+            }
             play.setEnabled(false);
             startActivity(LauncherPreferences.gameIntent(this));
         });
@@ -113,11 +122,19 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         if (!displayedLanguage.equals(LauncherPreferences.language(this))) {
             recreate();
             return;
         }
         refreshGameFiles();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        mainThread.removeCallbacks(refreshAfterImport);
+        super.onPause();
     }
 
     @Override
@@ -139,9 +156,11 @@ public final class LauncherActivity extends Activity {
     }
 
     private void refreshGameFiles() {
+        mainThread.removeCallbacks(refreshAfterImport);
         int id = ++checkId;
         if (fileCheck != null) {
             fileCheck.cancel(true);
+            fileCheck = null;
         }
         play.setEnabled(false);
         gameStatus.setTextColor(LauncherUi.GOLD);
@@ -151,21 +170,43 @@ public final class LauncherActivity extends Activity {
         copyHint.setVisibility(View.GONE);
         retry.setVisibility(View.GONE);
 
+        if (IsoImportJob.isRunning()) {
+            showImportInProgress();
+            return;
+        }
+
         File elf = new File(getString(R.string.ps2x_boot_elf)).getAbsoluteFile();
         fileCheck = executor.submit(() -> {
             GameFiles.Result result;
             try (InputStream inventory = getResources().openRawResource(R.raw.drakengard_usa_files)) {
-                result = GameFiles.inspect(elf, inventory);
+                result = IsoImport.recover(getApplicationContext()) ? GameFiles.inspect(elf, inventory) : null;
             } catch (IOException error) {
                 result = new GameFiles.Result(GameFiles.State.CHECK_FAILED, false, null);
             }
             GameFiles.Result checked = result;
             runOnUiThread(() -> {
-                if (id == checkId && !isDestroyed() && !isFinishing()) {
-                    displayResult(checked);
+                if (resumed && id == checkId && !isFinishing()) {
+                    if (checked == null || IsoImportJob.isRunning()) {
+                        showImportInProgress();
+                    } else {
+                        displayResult(checked);
+                    }
                 }
             });
         });
+    }
+
+    private void showImportInProgress() {
+        gameStatus.setText(R.string.launcher_iso_in_progress);
+        mainThread.postDelayed(refreshAfterImport, 350);
+    }
+
+    private void pollImport() {
+        if (IsoImportJob.isRunning()) {
+            mainThread.postDelayed(refreshAfterImport, 350);
+        } else {
+            refreshGameFiles();
+        }
     }
 
     private void displayResult(GameFiles.Result result) {

@@ -38,7 +38,25 @@ tree containing `src/` and `recomp/batched/`.
 
 APK output: `android/app/build/outputs/apk/release/app-release.apk`.
 
-## Running a game
+## Importing an ISO on Android
+
+On an ARM64 phone running Android 9 or later, open **Settings > Files >
+Import ISO** and select your uncompressed Drakengard USA 1.00 ISO in the
+system picker. Follow the progress on that tab, then return to the launcher
+and choose **Play**. The APK already contains the recompiled runner code.
+The import extracts disc files and checks them against the launcher's
+inventory, including the SHA-256 of the boot ELF.
+
+Leave at least 4.1 GiB free for staging the game files, plus a small filesystem
+reserve. Existing game files stay in place during preparation, and saves
+are preserved. If a document provider only offers a stream, the launcher
+asks before making a temporary copy and needs room for the entire ISO in
+addition to the extracted files. For a provider that cannot report the size
+of a streamed ISO, download it to the phone and select the local copy instead.
+The app uses the selected URI and its own external files directory. Builds
+with a custom boot ELF outside that directory still use manual installation.
+
+## Manual installation
 
 Since there is no argv on Android, the guest ELF path comes from
 `PS2X_DEFAULT_BOOT_ELF`, set via the `ps2xBootElf` Gradle property

@@ -1,27 +1,45 @@
 package com.ps2x.runner;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.text.format.Formatter;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.Switch;
+import android.widget.TextView;
 
 import java.util.function.IntConsumer;
 
 public final class LauncherSettingsActivity extends Activity {
     private static final String TAB = "launcher.tab";
+    private static final int FILES_TAB = 0;
+    private static final int PICK_ISO = 1;
 
+    private final Handler mainThread = new Handler(Looper.getMainLooper());
+    private final Runnable updateImport = this::refreshImport;
+    private boolean visible;
     private int selectedTab;
     private LinearLayout tabBody;
     private LauncherUi ui;
     private SharedPreferences preferences;
+    private Button selectIso;
+    private Button confirmCopy;
+    private Button cancelImport;
+    private TextView importStatus;
+    private TextView importAmounts;
+    private ProgressBar importProgress;
 
     @Override
     protected void attachBaseContext(Context base) {
@@ -79,7 +97,11 @@ public final class LauncherSettingsActivity extends Activity {
         }
         title.setText(names[selectedTab]);
         tabBody.removeAllViews();
+        mainThread.removeCallbacks(updateImport);
         switch (selectedTab) {
+            case FILES_TAB:
+                showFiles();
+                break;
             case 1:
                 showControls();
                 break;
@@ -91,6 +113,182 @@ public final class LauncherSettingsActivity extends Activity {
                 break;
             default:
                 ui.append(tabBody, ui.text(getText(R.string.launcher_soon), 16, LauncherUi.MUTED, false), 0);
+        }
+    }
+
+    private void showFiles() {
+        explanation(R.string.launcher_iso_hint);
+        selectIso = ui.button(getText(R.string.launcher_iso_select), true);
+        selectIso.setOnClickListener(view -> pickIso());
+        ui.append(tabBody, selectIso, 12);
+
+        importStatus = ui.text("", 15, LauncherUi.GOLD, false);
+        importStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.append(tabBody, importStatus, 8);
+        importProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        importProgress.setMax(100);
+        importProgress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        ui.append(tabBody, importProgress, 8);
+        importAmounts = ui.text("", 14, LauncherUi.MUTED, false);
+        ui.append(tabBody, importAmounts, 4);
+
+        confirmCopy = ui.button(getText(R.string.launcher_iso_copy_confirm), true);
+        confirmCopy.setOnClickListener(view -> {
+            IsoImportJob job = IsoImportJob.current();
+            if (job != null) {
+                job.acceptCopy();
+                refreshImport();
+            }
+        });
+        ui.append(tabBody, confirmCopy, 8);
+        cancelImport = ui.button(getText(R.string.launcher_iso_cancel), false);
+        cancelImport.setOnClickListener(view -> {
+            IsoImportJob job = IsoImportJob.current();
+            if (job != null) {
+                job.cancel();
+                refreshImport();
+            }
+        });
+        ui.append(tabBody, cancelImport, 8);
+        refreshImport();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+        refreshImport();
+    }
+
+    @Override
+    protected void onStop() {
+        visible = false;
+        mainThread.removeCallbacks(updateImport);
+        super.onStop();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pickIso() {
+        if (IsoImportJob.isRunning()) {
+            return;
+        }
+        // Some providers report ISO files as generic binary data. Validate the selected contents.
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*");
+        try {
+            startActivityForResult(picker, PICK_ISO);
+        } catch (ActivityNotFoundException error) {
+            showImportStatus(getText(R.string.launcher_iso_no_picker), true);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK_ISO && result == RESULT_OK && data != null && data.getData() != null) {
+            IsoImportJob.start(this, data.getData());
+            refreshImport();
+        }
+    }
+
+    private void refreshImport() {
+        mainThread.removeCallbacks(updateImport);
+        if (selectedTab != FILES_TAB) {
+            return;
+        }
+        IsoImportJob job = IsoImportJob.current();
+        IsoImportJob.Outcome outcome = job == null ? null : job.outcome();
+        boolean busy = job != null && outcome == null;
+        selectIso.setEnabled(!busy);
+        if (!busy) {
+            confirmCopy.setVisibility(View.GONE);
+            cancelImport.setVisibility(View.GONE);
+            importProgress.setVisibility(View.GONE);
+            importAmounts.setVisibility(View.GONE);
+            if (outcome == IsoImportJob.Outcome.READY) {
+                showImportStatus(getText(R.string.launcher_iso_ready), false);
+            } else if (outcome == IsoImportJob.Outcome.CANCELLED) {
+                showImportStatus(getText(R.string.launcher_iso_cancelled), false);
+            } else if (outcome == IsoImportJob.Outcome.FAILED) {
+                showImportStatus(getText(importFailureLabel(job.reason())), true);
+            } else {
+                importStatus.setVisibility(View.GONE);
+            }
+            return;
+        }
+
+        IsoImportJob.Progress progress = job.progress();
+        long copyBytes = job.copySize();
+        boolean cancelling = job.isCancelled();
+        boolean awaitingCopy = !cancelling && copyBytes >= 0;
+        if (cancelling) {
+            showImportStatus(getText(R.string.launcher_iso_cancelling), false);
+        } else if (awaitingCopy) {
+            showImportStatus(getString(R.string.launcher_iso_copy_notice,
+                    Formatter.formatFileSize(this, copyBytes)), false);
+        } else {
+            showImportStatus(getText(importPhaseLabel(progress.phase)), false);
+        }
+        confirmCopy.setVisibility(awaitingCopy ? View.VISIBLE : View.GONE);
+        boolean canCancel = !cancelling && progress.phase != IsoImport.Phase.INSTALLING;
+        cancelImport.setVisibility(canCancel ? View.VISIBLE : View.GONE);
+        importProgress.setVisibility(awaitingCopy ? View.GONE : View.VISIBLE);
+        boolean showAmounts = !awaitingCopy && !cancelling && progress.total > 0;
+        importProgress.setIndeterminate(!showAmounts);
+        importAmounts.setVisibility(showAmounts ? View.VISIBLE : View.GONE);
+        if (showAmounts) {
+            int percent = (int) Math.min(100, 100.0 * progress.done / progress.total);
+            importProgress.setProgress(percent);
+            importAmounts.setText(getString(R.string.launcher_iso_amount,
+                    Formatter.formatFileSize(this, progress.done),
+                    Formatter.formatFileSize(this, progress.total), percent));
+        }
+        if (visible) {
+            mainThread.postDelayed(updateImport, 250);
+        }
+    }
+
+    private void showImportStatus(CharSequence message, boolean failed) {
+        if (!TextUtils.equals(importStatus.getText(), message)) {
+            importStatus.setText(message);
+        }
+        importStatus.setTextColor(failed ? LauncherUi.WARNING : LauncherUi.GOLD);
+        importStatus.setVisibility(View.VISIBLE);
+    }
+
+    private static int importPhaseLabel(IsoImport.Phase phase) {
+        switch (phase) {
+            case COPYING:
+                return R.string.launcher_iso_copying;
+            case EXTRACTING:
+                return R.string.launcher_iso_extracting;
+            case INSTALLING:
+                return R.string.launcher_iso_installing;
+            case VALIDATING:
+            default:
+                return R.string.launcher_iso_validating;
+        }
+    }
+
+    private static int importFailureLabel(IsoImport.Reason reason) {
+        switch (reason) {
+            case UNSUPPORTED_DISC:
+                return R.string.launcher_iso_unsupported;
+            case INVALID_ISO:
+                return R.string.launcher_iso_invalid;
+            case NO_SPACE:
+                return R.string.launcher_iso_no_space;
+            case SIZE_UNKNOWN:
+                return R.string.launcher_iso_size_unknown;
+            case STORAGE_UNAVAILABLE:
+                return R.string.launcher_iso_storage;
+            case BUSY:
+                return R.string.launcher_iso_busy;
+            case IO:
+            default:
+                return R.string.launcher_iso_io;
         }
     }
 
