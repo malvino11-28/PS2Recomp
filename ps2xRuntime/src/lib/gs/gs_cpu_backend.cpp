@@ -1277,6 +1277,29 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
 
 void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
 {
+    const auto &state = batch.state;
+    // WritePixel reads depth for GEQUAL/GREATER and can write it when ZMSK is clear.
+    const bool needsDepth = !state.context.zbuf.zmask || (state.context.test & (2ull << 17)) != 0;
+    if (needsDepth)
+    {
+        if (state.prim.fge)
+            DrawTrianglePixels<true, true>(batch);
+        else
+            DrawTrianglePixels<true, false>(batch);
+    }
+    else if (state.prim.fge)
+    {
+        DrawTrianglePixels<false, true>(batch);
+    }
+    else
+    {
+        DrawTrianglePixels<false, false>(batch);
+    }
+}
+
+template <bool NeedsDepth, bool NeedsFog>
+void GSCpuBackend::DrawTrianglePixels(const GSPrimitiveBatch &batch)
+{
     const GSDrawState &state = batch.state;
     const GSVertex &v0 = batch.vertices[0];
     const GSVertex &v1 = batch.vertices[1];
@@ -1325,7 +1348,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
             if (w0 < -kEdgeEpsilon || w1 < -kEdgeEpsilon || w2 < -kEdgeEpsilon)
                 continue;
 
-            double z = v0.z * w0 + v1.z * w1 + v2.z * w2;
+            const double z = NeedsDepth ? v0.z * w0 + v1.z * w1 + v2.z * w2 : 0.0;
 
             uint8_t r, g, b, a;
             if (state.prim.iip)
@@ -1387,7 +1410,9 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch)
                 a = color.a;
             }
 
-            const uint8_t fog = clampU8(static_cast<int>(v0.fog * w0 + v1.fog * w1 + v2.fog * w2));
+            const uint8_t fog = NeedsFog
+                                    ? clampU8(static_cast<int>(v0.fog * w0 + v1.fog * w1 + v2.fog * w2))
+                                    : 0;
             WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
         }
     }
