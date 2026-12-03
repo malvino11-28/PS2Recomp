@@ -846,6 +846,7 @@ void GSCpuBackend::DrawPrimitive(const GSPrimitiveBatch &batch)
     }
 }
 
+template <bool ReuseCT32>
 void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uint8_t r, uint8_t g, uint8_t b, uint8_t a, uint8_t fog)
 {
     const auto &ctx = state.context;
@@ -882,15 +883,23 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
     const bool preserveDestinationAlpha = writeMask.writeRgb && !writeMask.writeAlpha && fpsm == GS_PSM_CT32;
     const bool destinationAlphaTestNeedsRead = ((ctx.test >> 14) & 0x1u) != 0u && (fpsm == GS_PSM_CT32 || fpsm == GS_PSM_CT16 || fpsm == GS_PSM_CT16S);
 
-    // small optimization, avoid reading the framebuffer for simple draws
-    // TODO: only one address lookup for rmw
+    // Simple draws do not need to read the framebuffer.
     const bool frmw = destinationAlphaTestNeedsRead || (writeMask.writesFramebuffer() && ((ctx.frame.fbmsk != 0) || alphaBlendEnabled || preserveDestinationAlpha));
 
     u32 rawFramebufferPixel = 0;
     u32 fbrgba = 0;
+    u8* framebufferWord = nullptr;
     if (frmw)
     {
-        rawFramebufferPixel = ReadVramUnlocked(fpsm, fbp, fbw, x, y);
+        if constexpr (ReuseCT32)
+        {
+            framebufferWord = GSMem::ResolveCT32(m_vram, fbp, fbw, x, y);
+            std::memcpy(&rawFramebufferPixel, framebufferWord, sizeof(rawFramebufferPixel));
+        }
+        else
+        {
+            rawFramebufferPixel = ReadVramUnlocked(fpsm, fbp, fbw, x, y);
+        }
         fbrgba = rawFramebufferPixel;
 
         if (bitsPerPixel(fpsm) == 16)
@@ -1003,7 +1012,10 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
             pixel = Rgba8888ToRgba5551(pixel);
         }
 
-        WriteVramUnlocked(fpsm, fbp, fbw, x, y, pixel);
+        if (framebufferWord)
+            std::memcpy(framebufferWord, &pixel, sizeof(pixel));
+        else
+            WriteVramUnlocked(fpsm, fbp, fbw, x, y, pixel);
     }
 
     if (writeMask.writeDepth && !ctx.zbuf.zmask)
@@ -1161,6 +1173,15 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
 
 void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
 {
+    if (m_vram && batch.state.prim.abe && batch.state.context.frame.psm == GS_PSM_CT32)
+        DrawSpritePixels<true>(batch);
+    else
+        DrawSpritePixels<false>(batch);
+}
+
+template <bool ReuseCT32>
+void GSCpuBackend::DrawSpritePixels(const GSPrimitiveBatch &batch)
+{
     const GSDrawState &state = batch.state;
     const GSVertex &v0 = batch.vertices[0];
     const GSVertex &v1 = batch.vertices[1];
@@ -1263,7 +1284,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
                 uint8_t ta = static_cast<uint8_t>((texel >> 24) & 0xFF);
 
                 const TextureCombineResult color = combineTexture(tex, r, g, b, a, tr, tg, tb, ta);
-                WritePixel(state, x, y, z1, color.r, color.g, color.b, color.a, v1.fog);
+                WritePixel<ReuseCT32>(state, x, y, z1, color.r, color.g, color.b, color.a, v1.fog);
             }
         }
     }
@@ -1271,7 +1292,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch)
     {
         for (int y = drawY0; y <= drawY1; ++y)
             for (int x = drawX0; x <= drawX1; ++x)
-                WritePixel(state, x, y, z1, r, g, b, a, v1.fog);
+                WritePixel<ReuseCT32>(state, x, y, z1, r, g, b, a, v1.fog);
     }
 }
 

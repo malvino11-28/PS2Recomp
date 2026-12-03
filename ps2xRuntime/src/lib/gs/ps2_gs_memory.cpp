@@ -255,6 +255,12 @@ namespace GSMem
         }
     }
 
+    u8* ResolveCT32(u8* data, u32 bp, u32 bw, u32 x, u32 y)
+    {
+        const u32 pixelAddress = PixelStorageTraits<C32>::Address(PageTableC32, bp, bw, x, y);
+        return data + ((pixelAddress * sizeof(u32)) & (MEMORY_SIZE - sizeof(u32)));
+    }
+
     void WriteCT32(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value)
     {
         PixelStorageTraits<C32>::Write(PageTableC32, data, bp, bw, x, y, value);
