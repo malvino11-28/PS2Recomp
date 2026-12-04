@@ -1139,10 +1139,27 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
     const float fx = sampleU - static_cast<float>(u0);
     const float fy = sampleV - static_cast<float>(v0);
 
-    const uint32_t c00 = samplePoint(u0, v0);
-    const uint32_t c10 = samplePoint(u1, v0);
-    const uint32_t c01 = samplePoint(u0, v1);
-    const uint32_t c11 = samplePoint(u1, v1);
+    uint32_t c00, c10, c01, c11;
+    if (tex.psm == GS_PSM_T8 && m_vram)
+    {
+        const auto indices = GSMem::ReadBilinearP8(
+            m_texturePageCache, m_vram, tex.tbp0, tex.tbw,
+            wrapTextureCoordinate(u0, texW, wrapU, minU, maxU),
+            wrapTextureCoordinate(u1, texW, wrapU, minU, maxU),
+            wrapTextureCoordinate(v0, texH, wrapV, minV, maxV),
+            wrapTextureCoordinate(v1, texH, wrapV, minV, maxV));
+        c00 = LookupCLUT(state, indices[0], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+        c10 = LookupCLUT(state, indices[1], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+        c01 = LookupCLUT(state, indices[2], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+        c11 = LookupCLUT(state, indices[3], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+    }
+    else
+    {
+        c00 = samplePoint(u0, v0);
+        c10 = samplePoint(u1, v0);
+        c01 = samplePoint(u0, v1);
+        c11 = samplePoint(u1, v1);
+    }
 
     const uint8_t r = lerpChannel(static_cast<uint8_t>(c00 & 0xFFu),
                                   static_cast<uint8_t>(c10 & 0xFFu),
