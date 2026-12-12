@@ -868,7 +868,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
 
     const u32 fbp = GSInternal::framePageBaseToBlock(ctx.frame.fbp);
     const u32 fbw = std::max<u32>(ctx.frame.fbw, 1u);
-    const u32 fpsm = ctx.frame.psm;
+    // DrawSprite selects this specialization for blended CT32 sprites.
+    const u32 fpsm = ReuseCT32 ? GS_PSM_CT32 : ctx.frame.psm;
     const u32 zbp = GSInternal::framePageBaseToBlock(ctx.zbuf.zbp);
     const u32 zpsm = ctx.zbuf.psm;
 
@@ -879,7 +880,7 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
     }
 
     const uint32_t ztestMethod = static_cast<uint32_t>((ctx.test >> 17) & 3u);
-    const bool alphaBlendEnabled = state.prim.abe;
+    const bool alphaBlendEnabled = ReuseCT32 || state.prim.abe;
     const bool preserveDestinationAlpha = writeMask.writeRgb && !writeMask.writeAlpha && fpsm == GS_PSM_CT32;
     const bool destinationAlphaTestNeedsRead = ((ctx.test >> 14) & 0x1u) != 0u && (fpsm == GS_PSM_CT32 || fpsm == GS_PSM_CT16 || fpsm == GS_PSM_CT16S);
 
@@ -949,7 +950,7 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
         const u8 srcG = g;
         const u8 srcB = b;
 
-        if (state.prim.abe)
+        if (ReuseCT32 || state.prim.abe)
         {
             uint8_t dr = fbrgba & 0xFF;
             uint8_t dg = (fbrgba >> 8) & 0xFF;
@@ -989,7 +990,7 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
             }
         }
 
-        if (writeMask.writeAlpha && (ctx.fba & 0x1ull) != 0ull && ctx.frame.psm != GS_PSM_CT24)
+        if (writeMask.writeAlpha && (ctx.fba & 0x1ull) != 0ull && (ReuseCT32 || ctx.frame.psm != GS_PSM_CT24))
         {
             a = static_cast<uint8_t>(a | 0x80u);
         }
@@ -1012,7 +1013,8 @@ void GSCpuBackend::WritePixel(const GSDrawState &state, int x, int y, int z, uin
             pixel = Rgba8888ToRgba5551(pixel);
         }
 
-        if (framebufferWord)
+        // Blending reads the destination whenever the CT32 framebuffer is written.
+        if constexpr (ReuseCT32)
             std::memcpy(framebufferWord, &pixel, sizeof(pixel));
         else
             WriteVramUnlocked(fpsm, fbp, fbw, x, y, pixel);
