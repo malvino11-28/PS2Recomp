@@ -1150,10 +1150,29 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
             wrapTextureCoordinate(u1, texW, wrapU, minU, maxU),
             wrapTextureCoordinate(v0, texH, wrapV, minV, maxV),
             wrapTextureCoordinate(v1, texH, wrapV, minV, maxV));
-        c00 = LookupCLUT(state, indices[0], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
-        c10 = LookupCLUT(state, indices[1], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
-        c01 = LookupCLUT(state, indices[2], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
-        c11 = LookupCLUT(state, indices[3], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+        if (tex.cpsm == GS_PSM_CT32)
+        {
+            const uint32_t clutBase = (static_cast<uint32_t>(tex.csa) & 0xFu) << 4u;
+            const uint32_t limit = tex.csm == 0u ? 0xF0u : UINT32_MAX;
+            const auto lookup = [&](uint32_t index)
+            {
+                // CSM1 saturates the upper nibble. CSM2 wraps the full index.
+                const uint32_t entry = std::min(clutBase + index, limit | (index & 0xFu)) & 0xFFu;
+                return static_cast<uint32_t>(m_clut[entry]) |
+                       (static_cast<uint32_t>(m_clut[entry + 256u]) << 16u);
+            };
+            c00 = lookup(indices[0]);
+            c10 = lookup(indices[1]);
+            c01 = lookup(indices[2]);
+            c11 = lookup(indices[3]);
+        }
+        else
+        {
+            c00 = LookupCLUT(state, indices[0], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+            c10 = LookupCLUT(state, indices[1], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+            c01 = LookupCLUT(state, indices[2], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+            c11 = LookupCLUT(state, indices[3], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
+        }
     }
     else
     {
