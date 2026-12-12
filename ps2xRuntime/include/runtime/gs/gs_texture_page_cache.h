@@ -31,36 +31,35 @@ namespace GSMem
         }
 
         // The four reads are consecutive, with no intervening VRAM writes.
-        std::array<uint8_t, 4> ReadFourBytes(const uint8_t* vram,
-                                             const std::array<uint32_t, 4>& addresses) noexcept
+        std::array<uint8_t, 4> ReadFourBytes(const uint8_t* vram, uint32_t a00, uint32_t a10,
+                                             uint32_t a01, uint32_t a11) noexcept
         {
-            constexpr uint32_t pageMask = ~(kPageSize - 1u);
-            const uint32_t firstPage = addresses[0] & pageMask;
-            const uint32_t others = (addresses[0] ^ addresses[1]) |
-                                    (addresses[0] ^ addresses[2]) |
-                                    (addresses[0] ^ addresses[3]);
-            if ((others & pageMask) == 0)
+            constexpr uint32_t offsetMask = kPageSize - 1u;
+            constexpr uint32_t pageMask = ~offsetMask;
+            const uint32_t firstPage = a00 & pageMask;
+            const uint32_t pageDifferences = ((a00 ^ a10) | (a00 ^ a01) | (a00 ^ a11)) & pageMask;
+            if (pageDifferences == 0)
             {
                 const uint8_t* page = Resolve(vram, firstPage);
-                return {page[addresses[0] - firstPage], page[addresses[1] - firstPage],
-                        page[addresses[2] - firstPage], page[addresses[3] - firstPage]};
+                return {page[a00 & offsetMask], page[a10 & offsetMask],
+                        page[a01 & offsetMask], page[a11 & offsetMask]};
             }
 
-            // Only the initial cache hits can see old bytes. After the first
-            // miss, intermediate pages would be fresh copies of the same VRAM.
-            std::array<uint8_t, 4> values{};
-            size_t i = 0;
-            while (i < addresses.size() && (addresses[i] & pageMask) == m_pageBase)
+            // Only the hits before the first miss can see the old snapshot.
+            bool onInitialPage = true;
+            const auto read = [&](uint32_t address)
             {
-                values[i] = m_bytes[addresses[i] & (kPageSize - 1u)];
-                ++i;
-            }
-            for (; i < addresses.size(); ++i)
-                values[i] = vram[addresses[i]];
+                onInitialPage &= (address & pageMask) == m_pageBase;
+                return onInitialPage ? m_bytes[address & offsetMask] : vram[address];
+            };
+            const uint8_t v00 = read(a00);
+            const uint8_t v10 = read(a10);
+            const uint8_t v01 = read(a01);
 
+            // A page transition occurred, so the final page is a fresh snapshot.
             Invalidate();
-            Resolve(vram, addresses.back());
-            return values;
+            const uint8_t v11 = *Resolve(vram, a11);
+            return {v00, v10, v01, v11};
         }
 
     private:

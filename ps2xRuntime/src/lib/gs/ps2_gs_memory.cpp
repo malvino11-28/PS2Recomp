@@ -262,8 +262,8 @@ namespace GSMem
         {
             return PixelStorageTraits<P8>::Address(PageTableP8, bp, bw, x, y) & static_cast<u32>(MEMORY_SIZE - 1u);
         };
-        return cache.ReadFourBytes(data, {address(x0, y0), address(x1, y0),
-                                          address(x0, y1), address(x1, y1)});
+        return cache.ReadFourBytes(data, address(x0, y0), address(x1, y0),
+                                   address(x0, y1), address(x1, y1));
     }
 
     u8* ResolveCT32(u8* data, u32 bp, u32 bw, u32 x, u32 y)
