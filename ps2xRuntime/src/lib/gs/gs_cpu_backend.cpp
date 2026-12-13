@@ -626,12 +626,14 @@ void GSCpuBackend::LoadClutUnlocked(const GSTex0Reg &tex0, const GSTexClutReg &t
         const uint32_t destination = (loadCsm1Suffix ? entry : destinationBase + entry) & (sixteenBit ? 0x1FFu : 0x0FFu);
         if (sixteenBit)
         {
-            m_clut[destination] = static_cast<uint16_t>(raw);
+            const uint32_t shift = (destination >> 8u) * 16u;
+            const uint32_t mask = 0xFFFFu << shift;
+            auto &word = m_clut[destination & 0xFFu];
+            word = (word & ~mask) | ((raw & 0xFFFFu) << shift);
         }
         else
         {
-            m_clut[destination] = static_cast<uint16_t>(raw & 0xFFFFu);
-            m_clut[destination + 256u] = static_cast<uint16_t>(raw >> 16u);
+            m_clut[destination] = raw;
         }
     }
 }
@@ -1050,18 +1052,16 @@ uint32_t GSCpuBackend::LookupCLUT(const GSDrawState &state,
     switch (cpsm)
     {
     case GS_PSM_CT32:
-    {
-        const uint32_t raw = static_cast<uint32_t>(m_clut[clutIndex]) | (static_cast<uint32_t>(m_clut[clutIndex + 256u]) << 16u);
-        return applyTexa(state.texa, cpsm, raw);
-    }
+        return applyTexa(state.texa, cpsm, m_clut[clutIndex]);
     case GS_PSM_CT24:
-    {
-        const uint32_t raw = static_cast<uint32_t>(m_clut[clutIndex]) | (static_cast<uint32_t>(m_clut[clutIndex + 256u]) << 16u);
-        return applyTexa(state.texa, cpsm, raw & 0x00FFFFFFu);
-    }
+        return applyTexa(state.texa, cpsm, m_clut[clutIndex] & 0x00FFFFFFu);
     case GS_PSM_CT16:
     case GS_PSM_CT16S:
-        return applyTexa(state.texa, cpsm, Rgba5551ToRgba8888(m_clut[clutIndex]));
+    {
+        const uint32_t shift = (clutIndex >> 8u) * 16u;
+        const uint16_t raw = static_cast<uint16_t>(m_clut[clutIndex & 0xFFu] >> shift);
+        return applyTexa(state.texa, cpsm, Rgba5551ToRgba8888(raw));
+    }
     default:
         break;
     }
@@ -1158,8 +1158,7 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
             {
                 // CSM1 saturates the upper nibble. CSM2 wraps the full index.
                 const uint32_t entry = std::min(clutBase + index, limit | (index & 0xFu)) & 0xFFu;
-                return static_cast<uint32_t>(m_clut[entry]) |
-                       (static_cast<uint32_t>(m_clut[entry + 256u]) << 16u);
+                return m_clut[entry];
             };
             c00 = lookup(indices[0]);
             c10 = lookup(indices[1]);
