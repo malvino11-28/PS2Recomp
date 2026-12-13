@@ -544,6 +544,8 @@ namespace GSMem
     u32 ReadTexture(TexturePageCache& cache, const u8* data, u32 psm, u32 bp, u32 bw, u32 x, u32 y);
     std::array<u8, 4> ReadBilinearP8(TexturePageCache& cache, const u8* data, u32 bp, u32 bw,
                                       u32 x0, u32 x1, u32 y0, u32 y1);
+    std::array<u8, 4> ReadBilinearP4(TexturePageCache& cache, const u8* data, u32 bp, u32 bw,
+                                      u32 x0, u32 x1, u32 y0, u32 y1);
     std::array<u32, 4> ReadBilinear32(TexturePageCache& cache, const u8* data, bool depth, u32 bp, u32 bw,
                                       u32 x0, u32 x1, u32 y0, u32 y1);
 

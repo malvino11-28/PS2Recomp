@@ -266,6 +266,26 @@ namespace GSMem
                                   address(x0, y1), address(x1, y1));
     }
 
+    std::array<u8, 4> ReadBilinearP4(TexturePageCache& cache, const u8* data, u32 bp, u32 bw,
+                                      u32 x0, u32 x1, u32 y0, u32 y1)
+    {
+        const u32 a00 = PixelStorageTraits<P4>::Address(PageTableP4, bp, bw, x0, y0);
+        const u32 a10 = PixelStorageTraits<P4>::Address(PageTableP4, bp, bw, x1, y0);
+        const u32 a01 = PixelStorageTraits<P4>::Address(PageTableP4, bp, bw, x0, y1);
+        const u32 a11 = PixelStorageTraits<P4>::Address(PageTableP4, bp, bw, x1, y1);
+        const auto byteAddress = [](u32 nibble)
+        {
+            return (nibble >> 1u) & static_cast<u32>(MEMORY_SIZE - 1u);
+        };
+        const auto bytes = cache.ReadFour<u8>(data, byteAddress(a00), byteAddress(a10),
+                                              byteAddress(a01), byteAddress(a11));
+        const auto index = [](u8 byte, u32 nibble)
+        {
+            return static_cast<u8>((byte >> ((nibble & 1u) * 4u)) & 0x0Fu);
+        };
+        return {index(bytes[0], a00), index(bytes[1], a10), index(bytes[2], a01), index(bytes[3], a11)};
+    }
+
     std::array<u32, 4> ReadBilinear32(TexturePageCache& cache, const u8* data, bool depth, u32 bp, u32 bw,
                                       u32 x0, u32 x1, u32 y0, u32 y1)
     {
