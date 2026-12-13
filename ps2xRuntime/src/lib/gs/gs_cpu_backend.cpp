@@ -1174,6 +1174,19 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
             c11 = LookupCLUT(state, indices[3], tex.cpsm, tex.csm, tex.csa, GS_PSM_T8);
         }
     }
+    else if (m_vram && (tex.psm == GS_PSM_CT32 || tex.psm == GS_PSM_Z32))
+    {
+        const auto texels = GSMem::ReadBilinear32(
+            m_texturePageCache, m_vram, tex.psm == GS_PSM_Z32, tex.tbp0, tex.tbw,
+            wrapTextureCoordinate(u0, texW, wrapU, minU, maxU),
+            wrapTextureCoordinate(u1, texW, wrapU, minU, maxU),
+            wrapTextureCoordinate(v0, texH, wrapV, minV, maxV),
+            wrapTextureCoordinate(v1, texH, wrapV, minV, maxV));
+        c00 = texels[0];
+        c10 = texels[1];
+        c01 = texels[2];
+        c11 = texels[3];
+    }
     else
     {
         c00 = samplePoint(u0, v0);

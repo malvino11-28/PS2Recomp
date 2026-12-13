@@ -262,7 +262,21 @@ namespace GSMem
         {
             return PixelStorageTraits<P8>::Address(PageTableP8, bp, bw, x, y) & static_cast<u32>(MEMORY_SIZE - 1u);
         };
-        return cache.ReadFourBytes(data, address(x0, y0), address(x1, y0),
+        return cache.ReadFour<u8>(data, address(x0, y0), address(x1, y0),
+                                  address(x0, y1), address(x1, y1));
+    }
+
+    std::array<u32, 4> ReadBilinear32(TexturePageCache& cache, const u8* data, bool depth, u32 bp, u32 bw,
+                                      u32 x0, u32 x1, u32 y0, u32 y1)
+    {
+        // Color and depth share page geometry but use different swizzles.
+        const auto& table = depth ? PageTableZ32 : PageTableC32;
+        const auto address = [&table, bp, bw](u32 x, u32 y)
+        {
+            const u32 word = PixelStorageTraits<C32>::Address(table, bp, bw, x, y);
+            return (word * static_cast<u32>(sizeof(u32))) & static_cast<u32>(MEMORY_SIZE - sizeof(u32));
+        };
+        return cache.ReadFour<u32>(data, address(x0, y0), address(x1, y0),
                                    address(x0, y1), address(x1, y1));
     }
 

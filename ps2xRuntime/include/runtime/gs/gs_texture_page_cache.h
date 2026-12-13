@@ -30,19 +30,27 @@ namespace GSMem
             return m_bytes.data() + (byteAddress & (kPageSize - 1u));
         }
 
-        // The four reads are consecutive, with no intervening VRAM writes.
-        std::array<uint8_t, 4> ReadFourBytes(const uint8_t* vram, uint32_t a00, uint32_t a10,
-                                             uint32_t a01, uint32_t a11) noexcept
+        // The four reads are consecutive, naturally aligned, and have no intervening writes.
+        template<typename T>
+        std::array<T, 4> ReadFour(const uint8_t* vram, uint32_t a00, uint32_t a10,
+                                  uint32_t a01, uint32_t a11) noexcept
         {
             constexpr uint32_t offsetMask = kPageSize - 1u;
             constexpr uint32_t pageMask = ~offsetMask;
+            const auto load = [](const uint8_t* source)
+            {
+                T value;
+                std::memcpy(&value, source, sizeof(value));
+                return value;
+            };
+
             const uint32_t firstPage = a00 & pageMask;
             const uint32_t pageDifferences = ((a00 ^ a10) | (a00 ^ a01) | (a00 ^ a11)) & pageMask;
             if (pageDifferences == 0)
             {
                 const uint8_t* page = Resolve(vram, firstPage);
-                return {page[a00 & offsetMask], page[a10 & offsetMask],
-                        page[a01 & offsetMask], page[a11 & offsetMask]};
+                return {load(page + (a00 & offsetMask)), load(page + (a10 & offsetMask)),
+                        load(page + (a01 & offsetMask)), load(page + (a11 & offsetMask))};
             }
 
             // Only the hits before the first miss can see the old snapshot.
@@ -50,15 +58,15 @@ namespace GSMem
             const auto read = [&](uint32_t address)
             {
                 onInitialPage &= (address & pageMask) == m_pageBase;
-                return onInitialPage ? m_bytes[address & offsetMask] : vram[address];
+                return load(onInitialPage ? m_bytes.data() + (address & offsetMask) : vram + address);
             };
-            const uint8_t v00 = read(a00);
-            const uint8_t v10 = read(a10);
-            const uint8_t v01 = read(a01);
+            const T v00 = read(a00);
+            const T v10 = read(a10);
+            const T v01 = read(a01);
 
             // A page transition occurred, so the final page is a fresh snapshot.
             Invalidate();
-            const uint8_t v11 = *Resolve(vram, a11);
+            const T v11 = load(Resolve(vram, a11));
             return {v00, v10, v01, v11};
         }
 
