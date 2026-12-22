@@ -8,17 +8,209 @@
 #include "ps2_log.h"
 #include <atomic>
 #include <algorithm>
+#include <cfenv>
 #include <cmath>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
+
+#if defined(__ANDROID__)
+#include "runtime/android_trace.h"
+#include <pthread.h>
+#include <sys/system_properties.h>
+#endif
 
 using namespace GSInternal;
 
 namespace
 {
+    constexpr int kBandHeight = 64;
+    constexpr unsigned kVramPages = GSMem::MEMORY_SIZE / GSMem::TexturePageCache::kPageSize;
+
+    struct PageRange
+    {
+        unsigned first;
+        unsigned last;
+
+        bool overlaps(PageRange other) const
+        {
+            return first <= other.last && other.first <= last;
+        }
+    };
+
+    unsigned textureLimit(unsigned mode, unsigned minimum, unsigned maximum, unsigned size)
+    {
+        switch (mode)
+        {
+        case 2: return maximum;
+        case 3: return minimum | maximum;
+        default: return size - 1u;
+        }
+    }
+
+    bool canSplitTriangle(const GSDrawState &state, int minX, int maxX, int minY, int maxY,
+                          const GSMem::TexturePageCache &cache, const uint8_t *vram)
+    {
+        const auto &ctx = state.context;
+        const auto &tex = ctx.tex0;
+        const unsigned fbw = std::max<unsigned>(ctx.frame.fbw, 1u);
+        if (!state.prim.tme || !state.linearFilter || tex.psm != GS_PSM_T4 ||
+            ctx.frame.psm != GS_PSM_CT32 || ctx.frame.fbp >= kVramPages || tex.tbp0 >= kVramPages * 32u ||
+            state.textureWidth == 0 || state.textureHeight == 0 ||
+            minX > maxX || minY > maxY || maxX >= static_cast<int>(fbw * 64u) ||
+            maxY > 2047 || maxY / kBandHeight == minY / kBandHeight)
+            return false;
+
+        const auto surfacePages = [&](unsigned base, int height)
+        {
+            return PageRange{base + static_cast<unsigned>(minY / height) * fbw + static_cast<unsigned>(minX / 64),
+                             base + static_cast<unsigned>(maxY / height) * fbw + static_cast<unsigned>(maxX / 64)};
+        };
+        const uint64_t clamp = ctx.clamp;
+        const unsigned maxU = textureLimit(clamp & 3u, (clamp >> 4u) & 0x3ffu, (clamp >> 14u) & 0x3ffu, state.textureWidth);
+        const unsigned maxV = textureLimit((clamp >> 2u) & 3u, (clamp >> 24u) & 0x3ffu, (clamp >> 34u) & 0x3ffu, state.textureHeight);
+        // Include the possible carry into the next page when TBP is block-aligned only.
+        const PageRange texture{tex.tbp0 / 32u,
+                                tex.tbp0 / 32u + (maxV / 128u) * (tex.tbw / 2u) +
+                                    maxU / 128u + (tex.tbp0 % 32u != 0u)};
+        const auto color = surfacePages(ctx.frame.fbp, 32);
+        if (color.last >= kVramPages || texture.last >= kVramPages || color.overlaps(texture))
+            return false;
+
+        if (!ctx.zbuf.zmask || (ctx.test & (2ull << 17)) != 0)
+        {
+            const unsigned psm = ctx.zbuf.psm;
+            if (ctx.zbuf.zbp >= kVramPages || (psm != GS_PSM_Z32 && psm != GS_PSM_Z16 && psm != GS_PSM_Z16S))
+                return false;
+            const auto depth = surfacePages(ctx.zbuf.zbp, psm == GS_PSM_Z32 ? 32 : 64);
+            if (depth.last >= kVramPages || color.overlaps(depth) || depth.overlaps(texture))
+                return false;
+        }
+
+        const unsigned cachedPage = cache.PageBase() / GSMem::TexturePageCache::kPageSize;
+        return cachedPage < texture.first || cachedPage > texture.last || cache.SnapshotMatches(vram);
+    }
+
+    unsigned tileWorkers()
+    {
+        static const unsigned workers = []
+        {
+            const char *value = std::getenv("PS2X_GS_TILE_WORKERS");
+#if defined(__ANDROID__)
+            char property[PROP_VALUE_MAX]{};
+            if (!value && __system_property_get("debug.ps2x.gs_tile_workers", property) > 0)
+                value = property;
+#endif
+            const int count = value ? std::atoi(value) : 0;
+            return count == 1 || count == 2 || count == 4 ? static_cast<unsigned>(count) : 0u;
+        }();
+        return workers;
+    }
+
+#if defined(PS2X_GS_TILE_BENCH)
+    std::atomic<uint64_t> tiledDraws{0};
+#endif
+
+    class RasterWorkers
+    {
+    public:
+        explicit RasterWorkers(unsigned backgroundCount)
+        {
+            try
+            {
+                m_threads.reserve(backgroundCount);
+                for (unsigned i = 0; i < backgroundCount; ++i)
+                    m_threads.emplace_back([this] { Worker(); });
+            }
+            catch (const std::system_error &)
+            {
+                // The submitting thread can still drain every job.
+            }
+        }
+
+        ~RasterWorkers()
+        {
+            {
+                std::lock_guard lock(m_mutex);
+                m_stop = true;
+            }
+            m_wake.notify_all();
+            for (auto &thread : m_threads)
+                thread.join();
+        }
+
+        void Run(unsigned count, const std::fenv_t &floatEnv, const std::function<void(unsigned)> &job)
+        {
+            {
+                std::lock_guard lock(m_mutex);
+                m_count = count;
+                m_floatEnv = floatEnv;
+                m_job = &job;
+                m_next.store(0, std::memory_order_relaxed);
+                m_pending = m_threads.size();
+                ++m_generation;
+            }
+            m_wake.notify_all();
+            Drain();
+            std::unique_lock lock(m_mutex);
+            m_done.wait(lock, [&] { return m_pending == 0; });
+        }
+
+    private:
+        void Drain()
+        {
+            for (;;)
+            {
+                const unsigned index = m_next.fetch_add(1, std::memory_order_relaxed);
+                if (index >= m_count)
+                    return;
+                (*m_job)(index);
+            }
+        }
+
+        void Worker()
+        {
+#if defined(__ANDROID__)
+            pthread_setname_np(pthread_self(), "GS Tile Worker");
+#endif
+            uint64_t generation = 0;
+            std::unique_lock lock(m_mutex);
+            for (;;)
+            {
+                m_wake.wait(lock, [&] { return m_stop || m_generation != generation; });
+                if (m_stop)
+                    return;
+                generation = m_generation;
+                lock.unlock();
+                // GIF packets submitted by VU1 may be rasterized with FE_TOWARDZERO.
+                if (std::fesetenv(&m_floatEnv) == 0)
+                    Drain();
+                lock.lock();
+                if (--m_pending == 0)
+                    m_done.notify_one();
+            }
+        }
+
+        std::mutex m_mutex;
+        std::condition_variable m_wake;
+        std::condition_variable m_done;
+        std::vector<std::thread> m_threads;
+        std::fenv_t m_floatEnv{};
+        const std::function<void(unsigned)> *m_job = nullptr;
+        std::atomic<unsigned> m_next{0};
+        unsigned m_count = 0;
+        size_t m_pending = 0;
+        uint64_t m_generation = 0;
+        bool m_stop = false;
+    };
+
     float fabsQ(float q)
     {
         return (std::fabs(q) > 1.0e-8f) ? q : 1.0f;
@@ -542,6 +734,13 @@ void GSCpuBackend::ResetUnlocked()
     m_localToHostBuffer.clear();
     m_localToHostReadPos = 0u;
 }
+
+#if defined(PS2X_GS_TILE_BENCH)
+extern "C" uint64_t gsTiledDrawCount()
+{
+    return tiledDraws.load(std::memory_order_relaxed);
+}
+#endif
 
 void GSCpuBackend::Submit(const GSPrimitiveBatch &batch)
 {
@@ -1069,7 +1268,7 @@ uint32_t GSCpuBackend::LookupCLUT(const GSDrawState &state,
     return 0xFFFF00FFu;
 }
 
-uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t, float q, uint16_t u, uint16_t v)
+uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t, float q, uint16_t u, uint16_t v, GSMem::TexturePageCache &cache)
 {
     const auto &ctx = state.context;
     const auto &tex = ctx.tex0;
@@ -1102,7 +1301,7 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
         sampleU = wrapTextureCoordinate(sampleU, texW, wrapU, minU, maxU);
         sampleV = wrapTextureCoordinate(sampleV, texH, wrapV, minV, maxV);
 
-        u32 out = ReadTextureVramUnlocked(tex.psm, tex.tbp0, tex.tbw, sampleU, sampleV);
+        u32 out = m_vram ? GSMem::ReadTexture(cache, m_vram, tex.psm, tex.tbp0, tex.tbw, sampleU, sampleV) : 0u;
 
         switch (tex.psm)
         {
@@ -1145,7 +1344,7 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
     if (tex.psm == GS_PSM_T8 && m_vram)
     {
         const auto indices = GSMem::ReadBilinearP8(
-            m_texturePageCache, m_vram, tex.tbp0, tex.tbw,
+            cache, m_vram, tex.tbp0, tex.tbw,
             wrapTextureCoordinate(u0, texW, wrapU, minU, maxU),
             wrapTextureCoordinate(u1, texW, wrapU, minU, maxU),
             wrapTextureCoordinate(v0, texH, wrapV, minV, maxV),
@@ -1176,7 +1375,7 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
     else if (tex.psm == GS_PSM_T4 && m_vram)
     {
         const auto indices = GSMem::ReadBilinearP4(
-            m_texturePageCache, m_vram, tex.tbp0, tex.tbw,
+            cache, m_vram, tex.tbp0, tex.tbw,
             wrapTextureCoordinate(u0, texW, wrapU, minU, maxU),
             wrapTextureCoordinate(u1, texW, wrapU, minU, maxU),
             wrapTextureCoordinate(v0, texH, wrapV, minV, maxV),
@@ -1189,7 +1388,7 @@ uint32_t GSCpuBackend::SampleTexture(const GSDrawState &state, float s, float t,
     else if (m_vram && (tex.psm == GS_PSM_CT32 || tex.psm == GS_PSM_Z32))
     {
         const auto texels = GSMem::ReadBilinear32(
-            m_texturePageCache, m_vram, tex.psm == GS_PSM_Z32, tex.tbp0, tex.tbw,
+            cache, m_vram, tex.psm == GS_PSM_Z32, tex.tbp0, tex.tbw,
             wrapTextureCoordinate(u0, texW, wrapU, minU, maxU),
             wrapTextureCoordinate(u1, texW, wrapU, minU, maxU),
             wrapTextureCoordinate(v0, texH, wrapV, minV, maxV),
@@ -1334,11 +1533,11 @@ void GSCpuBackend::DrawSpritePixels(const GSPrimitiveBatch &batch)
                     const int fixedV = static_cast<int>((texVf * 16.0f) + 0.5f);
                     const uint16_t sampleU = static_cast<uint16_t>(clampInt(fixedU, 0, 0xFFFF));
                     const uint16_t sampleV = static_cast<uint16_t>(clampInt(fixedV, 0, 0xFFFF));
-                    texel = SampleTexture(state, 0.0f, 0.0f, 1.0f, sampleU, sampleV);
+                    texel = SampleTexture(state, 0.0f, 0.0f, 1.0f, sampleU, sampleV, m_texturePageCache);
                 }
                 else
                 {
-                    texel = SampleTexture(state, texUf / static_cast<float>(texW), texVf / static_cast<float>(texH), 1.0f, 0u, 0u);
+                    texel = SampleTexture(state, texUf / static_cast<float>(texW), texVf / static_cast<float>(texH), 1.0f, 0u, 0u, m_texturePageCache);
                 }
 
                 uint8_t tr = static_cast<uint8_t>(texel & 0xFF);
@@ -1418,86 +1617,136 @@ void GSCpuBackend::DrawTrianglePixels(const GSPrimitiveBatch &batch)
     const float invAbsDenom = 1.0f / std::fabs(denom);
     constexpr float kEdgeEpsilon = 1.0e-4f;
 
-    for (int y = minY; y <= maxY; ++y)
+    const auto drawRows = [&](int firstY, int lastY, GSMem::TexturePageCache &cache)
     {
-        float py = static_cast<float>(y) + 0.5f;
-        for (int x = minX; x <= maxX; ++x)
+        for (int y = firstY; y <= lastY; ++y)
         {
-            float px = static_cast<float>(x) + 0.5f;
-
-            float w0 = (((fy1 - fy2) * (px - fx2) + (fx2 - fx1) * (py - fy2)) * winding) * invAbsDenom;
-            float w1 = (((fy2 - fy0) * (px - fx2) + (fx0 - fx2) * (py - fy2)) * winding) * invAbsDenom;
-            float w2 = 1.0f - w0 - w1;
-
-            if (w0 < -kEdgeEpsilon || w1 < -kEdgeEpsilon || w2 < -kEdgeEpsilon)
-                continue;
-
-            const double z = NeedsDepth ? v0.z * w0 + v1.z * w1 + v2.z * w2 : 0.0;
-
-            uint8_t r, g, b, a;
-            if (state.prim.iip)
+            float py = static_cast<float>(y) + 0.5f;
+            for (int x = minX; x <= maxX; ++x)
             {
-                r = clampU8(static_cast<int>(v0.r * w0 + v1.r * w1 + v2.r * w2));
-                g = clampU8(static_cast<int>(v0.g * w0 + v1.g * w1 + v2.g * w2));
-                b = clampU8(static_cast<int>(v0.b * w0 + v1.b * w1 + v2.b * w2));
-                a = clampU8(static_cast<int>(v0.a * w0 + v1.a * w1 + v2.a * w2));
-            }
-            else
-            {
-                r = v2.r;
-                g = v2.g;
-                b = v2.b;
-                a = v2.a;
-            }
+                float px = static_cast<float>(x) + 0.5f;
 
-            if (state.prim.tme)
-            {
-                float is, it, iq;
-                uint16_t iu, iv;
-                if (state.prim.fst)
+                float w0 = (((fy1 - fy2) * (px - fx2) + (fx2 - fx1) * (py - fy2)) * winding) * invAbsDenom;
+                float w1 = (((fy2 - fy0) * (px - fx2) + (fx0 - fx2) * (py - fy2)) * winding) * invAbsDenom;
+                float w2 = 1.0f - w0 - w1;
+
+                if (w0 < -kEdgeEpsilon || w1 < -kEdgeEpsilon || w2 < -kEdgeEpsilon)
+                    continue;
+
+                const double z = NeedsDepth ? v0.z * w0 + v1.z * w1 + v2.z * w2 : 0.0;
+
+                uint8_t r, g, b, a;
+                if (state.prim.iip)
                 {
-                    iu = static_cast<uint16_t>(v0.u * w0 + v1.u * w1 + v2.u * w2);
-                    iv = static_cast<uint16_t>(v0.v * w0 + v1.v * w1 + v2.v * w2);
-                    is = 0.0f;
-                    it = 0.0f;
-                    iq = 1.0f;
+                    r = clampU8(static_cast<int>(v0.r * w0 + v1.r * w1 + v2.r * w2));
+                    g = clampU8(static_cast<int>(v0.g * w0 + v1.g * w1 + v2.g * w2));
+                    b = clampU8(static_cast<int>(v0.b * w0 + v1.b * w1 + v2.b * w2));
+                    a = clampU8(static_cast<int>(v0.a * w0 + v1.a * w1 + v2.a * w2));
                 }
                 else
                 {
-                    // The GS DDA interpolates the homogeneous S, T and Q
-                    // values. Texel coordinates are calculated from S/Q and
-                    // T/Q only after interpolation.
-                    is = v0.s * w0 + v1.s * w1 + v2.s * w2;
-                    it = v0.t * w0 + v1.t * w1 + v2.t * w2;
-                    iq = v0.q * w0 + v1.q * w1 + v2.q * w2;
-                    iu = 0;
-                    iv = 0;
+                    r = v2.r;
+                    g = v2.g;
+                    b = v2.b;
+                    a = v2.a;
                 }
 
-                uint32_t texel = SampleTexture(state, is, it, iq, iu, iv);
+                if (state.prim.tme)
+                {
+                    float is, it, iq;
+                    uint16_t iu, iv;
+                    if (state.prim.fst)
+                    {
+                        iu = static_cast<uint16_t>(v0.u * w0 + v1.u * w1 + v2.u * w2);
+                        iv = static_cast<uint16_t>(v0.v * w0 + v1.v * w1 + v2.v * w2);
+                        is = 0.0f;
+                        it = 0.0f;
+                        iq = 1.0f;
+                    }
+                    else
+                    {
+                        // The GS DDA interpolates the homogeneous S, T and Q
+                        // values. Texel coordinates are calculated from S/Q and
+                        // T/Q only after interpolation.
+                        is = v0.s * w0 + v1.s * w1 + v2.s * w2;
+                        it = v0.t * w0 + v1.t * w1 + v2.t * w2;
+                        iq = v0.q * w0 + v1.q * w1 + v2.q * w2;
+                        iu = 0;
+                        iv = 0;
+                    }
 
-                uint8_t tr = static_cast<uint8_t>(texel & 0xFF);
-                uint8_t tg = static_cast<uint8_t>((texel >> 8) & 0xFF);
-                uint8_t tb = static_cast<uint8_t>((texel >> 16) & 0xFF);
-                uint8_t ta = static_cast<uint8_t>((texel >> 24) & 0xFF);
+                    uint32_t texel = SampleTexture(state, is, it, iq, iu, iv, cache);
 
-                const auto &tex = ctx.tex0;
-                const uint8_t shadeR = r;
-                const uint8_t shadeG = g;
-                const uint8_t shadeB = b;
-                const uint8_t shadeA = a;
-                const TextureCombineResult color = combineTexture(tex, shadeR, shadeG, shadeB, shadeA, tr, tg, tb, ta);
+                    uint8_t tr = static_cast<uint8_t>(texel & 0xFF);
+                    uint8_t tg = static_cast<uint8_t>((texel >> 8) & 0xFF);
+                    uint8_t tb = static_cast<uint8_t>((texel >> 16) & 0xFF);
+                    uint8_t ta = static_cast<uint8_t>((texel >> 24) & 0xFF);
 
-                r = color.r;
-                g = color.g;
-                b = color.b;
-                a = color.a;
+                    const auto &tex = ctx.tex0;
+                    const uint8_t shadeR = r;
+                    const uint8_t shadeG = g;
+                    const uint8_t shadeB = b;
+                    const uint8_t shadeA = a;
+                    const TextureCombineResult color = combineTexture(tex, shadeR, shadeG, shadeB, shadeA, tr, tg, tb, ta);
+
+                    r = color.r;
+                    g = color.g;
+                    b = color.b;
+                    a = color.a;
+                }
+
+                const uint8_t fog = NeedsFog
+                                        ? clampU8(static_cast<int>(v0.fog * w0 + v1.fog * w1 + v2.fog * w2))
+                                        : 0;
+                WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
             }
+        }
+    };
 
-            const uint8_t fog = NeedsFog
-                                    ? clampU8(static_cast<int>(v0.fog * w0 + v1.fog * w1 + v2.fog * w2))
-                                    : 0;
-            WritePixel(state, x, y, static_cast<u32>(z + 0.5), r, g, b, a, fog);
+    const unsigned workers = tileWorkers();
+    std::fenv_t floatEnv;
+    if (workers == 0 || !canSplitTriangle(state, minX, maxX, minY, maxY, m_texturePageCache, m_vram) ||
+        std::fegetenv(&floatEnv) != 0)
+    {
+        drawRows(minY, maxY, m_texturePageCache);
+        return;
+    }
+
+#if defined(__ANDROID__)
+    const AndroidTraceSection trace("PS2 GS tiled draw");
+#endif
+    const int firstBand = minY / kBandHeight;
+    const unsigned count = static_cast<unsigned>(maxY / kBandHeight - firstBand + 1);
+    std::array<uint32_t, 2048 / kBandHeight> finalPages;
+    const auto drawBand = [&](unsigned index)
+    {
+        thread_local GSMem::TexturePageCache cache;
+        cache.Invalidate();
+        const int firstY = (firstBand + static_cast<int>(index)) * kBandHeight;
+        drawRows(std::max(minY, firstY), std::min(maxY, firstY + kBandHeight - 1), cache);
+        finalPages[index] = cache.PageBase();
+    };
+#if defined(PS2X_GS_TILE_BENCH)
+    tiledDraws.fetch_add(1, std::memory_order_relaxed);
+#endif
+    if (workers == 1)
+    {
+        for (unsigned index = 0; index < count; ++index)
+            drawBand(index);
+    }
+    else
+    {
+        thread_local RasterWorkers pool(workers - 1);
+        pool.Run(count, floatEnv, drawBand);
+    }
+
+    // Serial traversal would finish on the last non-empty band.
+    for (unsigned i = count; i > 0; --i)
+    {
+        if (finalPages[i - 1] != UINT32_MAX)
+        {
+            m_texturePageCache.Resolve(m_vram, finalPages[i - 1]);
+            break;
         }
     }
 }

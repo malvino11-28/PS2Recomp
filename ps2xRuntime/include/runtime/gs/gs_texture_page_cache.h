@@ -12,6 +12,13 @@ namespace GSMem
     public:
         static constexpr uint32_t kPageSize = 8192u;
 
+        uint32_t PageBase() const noexcept { return m_pageBase; }
+
+        bool SnapshotMatches(const uint8_t *vram) const noexcept
+        {
+            return m_pageBase == UINT32_MAX || std::memcmp(m_bytes.data(), vram + m_pageBase, kPageSize) == 0;
+        }
+
         void Invalidate() noexcept
         {
             m_pageBase = UINT32_MAX;
